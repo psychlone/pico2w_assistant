@@ -1,0 +1,1 @@
+1) if we change cmake_c_standard from 11 to 23 will it automatically update the compile or I need to install some other tools?
