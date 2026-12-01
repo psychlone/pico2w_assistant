@@ -32,3 +32,6 @@ venv/
 # Temporary files
 tmp/
 temp/
+
+#personal
+questions.txt
