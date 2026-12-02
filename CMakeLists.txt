@@ -54,8 +54,8 @@ target_include_directories(demo_pico2w PRIVATE
 )
 
 # Add any user requested libraries
-target_link_libraries(demo_pico2w 
-        
+target_link_libraries(demo_pico2w
+        pico_cyw43_arch_none
         )
 
 pico_add_extra_outputs(demo_pico2w)
