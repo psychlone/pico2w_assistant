@@ -18,13 +18,17 @@ static void led_set(bool on)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led on, led off, status\n");
+        printf("commands: help, led on, led off, toggle status\n");
     } else if (strcmp(cmd, "led on") == 0) {
         led_set(true);
         printf("LED is ON\n");
     } else if (strcmp(cmd, "led off") == 0) {
         led_set(false);
         printf("LED is OFF\n");
+    }
+    else if(strcmp(cmd,"toggle") == 0){
+        led_set(!led_on);
+        printf("LED toggeled %s\n",led_on ? "ON" : "OFF");
     } else if (strcmp(cmd, "status") == 0) {
         uint32_t uptime_ms = to_ms_since_boot(get_absolute_time());
         printf("uptime %" PRIu32 " ms, LED %s\n", uptime_ms, led_on ? "ON" : "OFF");
