@@ -41,38 +41,68 @@ int main()
 
     char line[LINE_MAX];        // the characters typed so far
     int len = 0;                // how many are in line[]
+    
+    printf(">>> ");
+    // remember what last CR was
+    bool last_cr_was = false;
 
     while (true) {
-        // Look for one character from the PC. Timeout 0 = don't wait.
+
         int c = getchar_timeout_us(0);
 
         if (c == PICO_ERROR_TIMEOUT) {
-            sleep_ms(1);        // nothing typed; other jobs could run here
+            sleep_ms(1);
             continue;
         }
 
+        // Handle Enter (CR or LF)
         if (c == '\r' || c == '\n') {
-            // Enter pressed: finish the string and run it
+
+            // Ignore LF immediately following CR
+            if (c == '\n' && last_cr_was) {
+                last_cr_was = false;
+                continue;
+            }
+
+            last_cr_was = (c == '\r');
+
+            printf("\r\n");
+
+            // Execute completed command
             if (len > 0) {
                 line[len] = '\0';
-                printf("\n");
                 handle_command(line);
-                len = 0;
-                printf("> ");
             }
-        // backspace handling (ASCII 8 or 127)
-        else if (c == 8 || c == 127) {
-            if (len > 0) {
-                len--;
-                // Erase character from terminal screen
-                printf("\b \b");
-            }
+
+            // Reset input buffer
+            len = 0;
+            line[0] = '\0';
+
+            printf("> ");
         }
-        } else if (len < LINE_MAX - 1) {
-            // a normal character: store it and echo it back so you can see what you type
-            line[len] = (char)c;
-            len++;
-            putchar(c);
+
+        else {
+
+            last_cr_was = false;
+
+            // Handle Backspace (ASCII 8 or 127)
+            if (c == 8 || c == 127) {
+
+                if (len > 0) {
+                    len--;
+                    line[len] = '\0';
+
+                    printf("\b \b");
+                }
+            }
+
+            // Handle normal characters
+            else if (c >= 32 && c <= 126 &&
+                     len < LINE_MAX - 1) {
+
+                line[len++] = (char)c;
+                putchar(c);
+            }
         }
     }
 }
