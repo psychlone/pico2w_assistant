@@ -60,6 +60,14 @@ int main()
                 len = 0;
                 printf("> ");
             }
+        // backspace handling (ASCII 8 or 127)
+        else if (c == 8 || c == 127) {
+            if (len > 0) {
+                len--;
+                // Erase character from terminal screen
+                printf("\b \b");
+            }
+        }
         } else if (len < LINE_MAX - 1) {
             // a normal character: store it and echo it back so you can see what you type
             line[len] = (char)c;
