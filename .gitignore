@@ -36,3 +36,6 @@ temp/
 #personal
 questions.txt
 notes/
+
+# WiFi secrets: the real file stays on this PC only
+wifi_credentials.h

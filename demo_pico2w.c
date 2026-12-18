@@ -1,19 +1,20 @@
 #include <stdio.h>
-#include <stdlib.h>             // atoi()            (Challenge 2)
+#include <stdlib.h>             // atoi()
 #include <string.h>             // strcmp()
 #include <inttypes.h>           // PRIu32
 #include "pico/stdlib.h"
-#include "pico/cyw43_arch.h"    // the LED lives on the CYW43 WiFi chip (Lesson 1)
-#include "hardware/uart.h"      // the hardware UART blocks uart0 / uart1 (Lesson 2B)
+#include "pico/cyw43_arch.h"    // the LED lives on the CYW43 WiFi chip
+#include "hardware/uart.h"      // the hardware UART blocks uart0 / uart1
 #include "hardware/clocks.h"    // clock_get_hz()    (to know the max baud)
+#include "wifi.h"
 
-#define LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
+#define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
-// Lesson 2B: a real hardware UART
+// Hardware UART test port
 #define TEST_UART    uart1      // uart0 is reserved for stdio-over-UART later
 #define TEST_TX_PIN  4          // GP4 = UART1 TX
 #define TEST_RX_PIN  5          // GP5 = UART1 RX
-#define TEST_BAUD    115200     // Challenge 1: try 9600 here and rebuild
+#define TEST_BAUD    115200
 
 static bool led_on = false;
 static uint32_t uart_baud = TEST_BAUD;  // the baud the UART is ACTUALLY running at
@@ -32,8 +33,8 @@ static void test_uart_init(void)
     gpio_pull_up(TEST_RX_PIN);                          // idle UART line is HIGH; stops a floating/pulled-down
                                                         // RX from looking like a "break" when no wire is connected
 
-    // Lesson 2C: internal loopback starts OFF -> bytes really leave on GP4 and come back on GP5
-    // through a jumper wire. "loop on" switches the inside-the-chip shortcut back on.
+    // Internal loopback starts OFF: bytes leave on GP4 and come back on GP5 through a jumper wire.
+    // "loop on" switches the inside-the-chip shortcut back on.
 }
 
 // Internal loopback = the LBE bit in the UART's control register (CR).
@@ -51,7 +52,7 @@ static void loopback_set(bool on)
 static void uart_loopback_test(const char *text)
 {
     size_t n = strlen(text);
-    char rx[LINE_MAX];
+    char rx[SHELL_LINE_MAX];
     size_t got = 0;
 
     // throw away bytes left over from before (e.g. noise while plugging the wire in)
@@ -73,7 +74,7 @@ static void uart_loopback_test(const char *text)
     uart_puts(TEST_UART, text);
 
     // collect the echoed bytes; give up if nothing arrives within the timeout
-    while (got < n && got < LINE_MAX - 1 && uart_is_readable_within_us(TEST_UART, timeout_us)) {
+    while (got < n && got < SHELL_LINE_MAX - 1 && uart_is_readable_within_us(TEST_UART, timeout_us)) {
         rx[got] = uart_getc(TEST_UART);
         got++;
     }
@@ -89,7 +90,7 @@ static void uart_loopback_test(const char *text)
            took_us, expected_us, uart_baud);
 }
 
-// Challenge 2: change the baud rate while running
+// Change the baud rate while running
 static void set_baud(const char *arg)
 {
     int requested = atoi(arg);   // "abc" -> 0, "-5" -> -5
@@ -109,7 +110,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_on);
         printf("LED Changed to %s position\n",led_on ? "ON" : "OFF");
@@ -125,6 +126,14 @@ static void handle_command(const char *cmd)
         loopback_set(true);
     } else if (strcmp(cmd, "loop off") == 0) {
         loopback_set(false);
+    } else if (strcmp(cmd, "scan") == 0) {
+        wifi_scan();
+    } else if (strcmp(cmd, "wifi") == 0) {
+        wifi_info();
+    } else if (strcmp(cmd, "connect") == 0) {
+        wifi_connect();
+    } else if (strcmp(cmd, "disconnect") == 0) {
+        wifi_disconnect();
     } else {
         printf("unknown command '%s' (type help)\n", cmd);
     }
@@ -134,13 +143,13 @@ int main()
 {
     stdio_init_all();
 
-    if (cyw43_arch_init() != 0) {
-        printf("cyw43_arch_init failed\n");
+    if (!wifi_init()) {
+        printf("wifi_init failed\n");
     }
     led_set(false);
     test_uart_init();
 
-    char line[LINE_MAX];        // the characters typed so far
+    char line[SHELL_LINE_MAX];        // the characters typed so far
     int len = 0;                // how many are in line[]
     bool line_overflow = false; // will change if we exceed terminal text limit
 
@@ -205,7 +214,7 @@ int main()
             // Handle normal characters
             else if (c >= 32 && c <= 126) {
 
-                if (len < LINE_MAX - 1) {
+                if (len < SHELL_LINE_MAX - 1) {
                     line[len++] = (char)c;
                     putchar(c);
                 }

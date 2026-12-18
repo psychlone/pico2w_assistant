@@ -35,7 +35,10 @@ pico_sdk_init()
 
 # Add executable. Default name is the project name, version 0.1
 
-add_executable(demo_pico2w demo_pico2w.c )
+add_executable(demo_pico2w
+        demo_pico2w.c
+        wifi.c
+        )
 
 pico_set_program_name(demo_pico2w "demo_pico2w")
 pico_set_program_version(demo_pico2w "0.1")
@@ -55,7 +58,7 @@ target_include_directories(demo_pico2w PRIVATE
 
 # Add any user requested libraries
 target_link_libraries(demo_pico2w
-        pico_cyw43_arch_none
+        pico_cyw43_arch_lwip_threadsafe_background   # CYW43 driver + lwIP network stack
         )
 
 pico_add_extra_outputs(demo_pico2w)
