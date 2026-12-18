@@ -15,6 +15,8 @@
 #include "web_server.h"
 #include "led.h"
 #include "temperature.h"
+#include "access_point.h"
+#include "dhcp_server.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -111,7 +113,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -151,6 +153,10 @@ static void handle_command(const char *cmd)
         ntp_sync();
     } else if (strcmp(cmd, "time") == 0) {
         ntp_print_time();
+    } else if (strcmp(cmd, "ap on") == 0) {
+        ap_start();
+    } else if (strcmp(cmd, "ap off") == 0) {
+        ap_stop();
     } else if (strcmp(cmd, "temp") == 0) {
         uint16_t raw = temperature_read_raw();      // read once, then show it three ways
         printf("chip temperature %.1f C (ADC %u of 4095 = %.4f V)\n",
@@ -196,6 +202,7 @@ int main()
         ntp_client_poll();
         tcp_server_poll();
         web_server_poll();
+        dhcp_server_poll();
 
         int c = getchar_timeout_us(0);
 

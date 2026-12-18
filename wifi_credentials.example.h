@@ -10,4 +10,8 @@
 #define WIFI_SSID      "your-network-name"
 #define WIFI_PASSWORD  "your-password"
 
+// The Pico's own network (access point mode). WPA2 needs 8 to 63 characters.
+#define AP_SSID        "PicoW-AP"
+#define AP_PASSWORD    "choose-a-password"
+
 #endif
