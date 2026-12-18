@@ -5,6 +5,7 @@
 #include "lwip/tcp.h"
 
 #include "web_server.h"
+#include "led.h"
 
 #define WEB_PORT        80          // the standard HTTP port: browsers use it when no port is given
 #define WEB_SLOTS       4           // browsers often open 2-3 connections at once
@@ -150,12 +151,16 @@ static int build_page(char *body, size_t size, const char *visitor)
         "<title>PicoW</title></head>\n"
         "<body style=\"font-family:sans-serif\">\n"
         "<h1>Hello from the Pico 2 W</h1>\n"
+        "<p>LED: <b>%s</b></p>\n"
+        "<p><a href=\"/led/on\"><button>LED on</button></a>\n"
+        "   <a href=\"/led/off\"><button>LED off</button></a></p>\n"
         "<p>Uptime: %lu h %02lu min %02lu s</p>\n"
         "<p>WiFi signal: %ld dBm</p>\n"
         "<p>Pages served: %d</p>\n"
         "<p>You are: %s</p>\n"
         "<p><a href=\"/\">Refresh</a></p>\n"
         "</body></html>\n",
+        led_get() ? "ON" : "OFF",
         (unsigned long)(up_s / 3600), (unsigned long)(up_s / 60 % 60), (unsigned long)(up_s % 60),
         (long)rssi, page_count, visitor);
 }
@@ -172,7 +177,12 @@ static int answer(slot_t *s, const char *method, const char *path, const char *v
     if (strcmp(method, "GET") != 0) {
         status = 405;
         body_len = snprintf(body, sizeof body, "Only GET is supported\n");
-    } else if (strcmp(path, "/") == 0) {
+    } else if (strcmp(path, "/") == 0 || strcmp(path, "/led/on") == 0 || strcmp(path, "/led/off") == 0) {
+        if (strcmp(path, "/led/on") == 0) {
+            led_set(true);
+        } else if (strcmp(path, "/led/off") == 0) {
+            led_set(false);
+        }
         status = 200;
         page_count++;
         body_len = build_page(body, sizeof body, visitor);

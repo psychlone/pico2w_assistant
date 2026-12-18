@@ -13,6 +13,7 @@
 #include "ntp_client.h"
 #include "tcp_server.h"
 #include "web_server.h"
+#include "led.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -22,14 +23,7 @@
 #define TEST_RX_PIN  5          // GP5 = UART1 RX
 #define TEST_BAUD    115200
 
-static bool led_on = false;
 static uint32_t uart_baud = TEST_BAUD;  // the baud the UART is ACTUALLY running at
-
-static void led_set(bool on)
-{
-    led_on = on;
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
-}
 
 static void test_uart_init(void)
 {
@@ -118,12 +112,12 @@ static void handle_command(const char *cmd)
     if (strcmp(cmd, "help") == 0) {
         printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time\n");
     } else if(strcmp(cmd,"led toggle") == 0){
-        led_set(!led_on);
-        printf("LED Changed to %s position\n",led_on ? "ON" : "OFF");
+        led_set(!led_get());
+        printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
     } else if (strcmp(cmd, "status") == 0) {
         uint32_t uptime_ms = to_ms_since_boot(get_absolute_time());
         printf("uptime %" PRIu32 " ms, LED %s, UART %" PRIu32 " baud\n",
-               uptime_ms, led_on ? "ON" : "OFF", uart_baud);
+               uptime_ms, led_get() ? "ON" : "OFF", uart_baud);
     } else if (strncmp(cmd, "uart ", 5) == 0) {
         uart_loopback_test(cmd + 5);    // cmd + 5 = the text after "uart "
     } else if (strncmp(cmd, "baud ", 5) == 0) {

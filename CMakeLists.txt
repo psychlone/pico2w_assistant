@@ -44,6 +44,7 @@ add_executable(demo_pico2w
         ntp_client.c
         tcp_server.c
         web_server.c
+        led.c
         )
 
 pico_set_program_name(demo_pico2w "demo_pico2w")
