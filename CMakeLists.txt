@@ -38,6 +38,7 @@ pico_sdk_init()
 add_executable(demo_pico2w
         demo_pico2w.c
         wifi.c
+        tcp_client.c
         )
 
 pico_set_program_name(demo_pico2w "demo_pico2w")

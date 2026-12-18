@@ -264,6 +264,11 @@ void wifi_drop(void)
     printf("[wifi] link dropped on purpose\n");
 }
 
+bool wifi_is_up(void)
+{
+    return state == WIFI_UP;
+}
+
 void wifi_power_save(bool on)
 {
     // CYW43_PERFORMANCE_PM is the driver's default: the radio dozes 200 ms after the last traffic.
