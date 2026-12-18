@@ -25,7 +25,8 @@ typedef enum {
 typedef struct {
     slot_state_t    state;
     struct tcp_pcb *pcb;
-    ip_addr_t       ip;
+    ip_addr_t       ip;             // the browser's address
+    ip_addr_t       local_ip;       // the Pico address it connected to (home or own network)
     uint64_t        t_start_us;
     size_t          len;
     char            request[WEB_REQUEST_MAX + 1];  // + '\0'
@@ -37,18 +38,34 @@ static struct tcp_pcb *listener = NULL;
 static int    busy_refused = 0;
 static int    page_count = 0;       // only used by the main loop
 
-// Value of the Content-Length header, or 0 if there is none. Header names ignore case.
-static int content_length(const char *request)
+// Where the value of header 'name' (e.g. "Host:") starts, or NULL if there is no such header.
+// Header names ignore case. The value runs to the next "\r\n".
+static const char *find_header(const char *request, const char *name)
 {
+    size_t n = strlen(name);
     const char *p = request;
     while ((p = strstr(p, "\r\n")) != NULL) {
         p += 2;                         // start of the next header line
-        if (strncasecmp(p, "Content-Length:", 15) == 0) {
-            int n = atoi(p + 15);       // atoi skips the space after the ':'
-            return n > 0 ? n : 0;
+        if (strncmp(p, "\r\n", 2) == 0) {
+            return NULL;                // empty line: the headers are over
+        }
+        if (strncasecmp(p, name, n) == 0) {
+            p += n;
+            while (*p == ' ') {
+                p++;                    // skip the space after the ':'
+            }
+            return p;
         }
     }
-    return 0;
+    return NULL;
+}
+
+// Value of the Content-Length header, or 0 if there is none.
+static int content_length(const char *request)
+{
+    const char *v = find_header(request, "Content-Length:");
+    int n = (v != NULL) ? atoi(v) : 0;
+    return n > 0 ? n : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -105,6 +122,7 @@ static err_t on_accept(void *arg, struct tcp_pcb *newpcb, err_t err)
             s->state = SLOT_READING;
             s->pcb = newpcb;
             s->ip = newpcb->remote_ip;
+            s->local_ip = newpcb->local_ip;
             s->t_start_us = time_us_64();
             s->len = 0;
             s->request[0] = '\0';
@@ -226,6 +244,7 @@ static const char *reason_text(int status)
 {
     switch (status) {
     case 200: return "OK";
+    case 302: return "Found";
     case 400: return "Bad Request";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
@@ -234,13 +253,15 @@ static const char *reason_text(int status)
 }
 
 // Build and queue the answer for one request. 'form' is the request body (e.g. "led=on").
+// 'redirect_to' is NULL, or an address to send the browser to instead (captive portal).
 // Call with the lwIP lock held. Returns the HTTP status sent;
 // *bytes = how many bytes were queued, or -1 if lwIP had no room for them.
 static int answer(slot_t *s, const char *method, const char *path, const char *form,
-                  const char *visitor, int *bytes)
+                  const char *visitor, const char *redirect_to, int *bytes)
 {
     static char text[256];          // short answers that change: JSON or an error message
     char header[200];
+    char location[48];
     const char *body = text;        // what to send: 'text', or the page in flash
     int body_len;
     int status = 200;
@@ -249,7 +270,12 @@ static int answer(slot_t *s, const char *method, const char *path, const char *f
     bool is_get  = strcmp(method, "GET") == 0;
     bool is_post = strcmp(method, "POST") == 0;
 
-    if (strcmp(path, "/") == 0 && is_get) {
+    if (redirect_to != NULL) {
+        status = 302;
+        snprintf(location, sizeof location, "Location: http://%s/\r\n", redirect_to);
+        extra = location;
+        body_len = snprintf(text, sizeof text, "See http://%s/\n", redirect_to);
+    } else if (strcmp(path, "/") == 0 && is_get) {
         page_count++;
         body = PAGE_HTML;
         body_len = sizeof PAGE_HTML - 1;    // sizeof counts the '\0' at the end
@@ -317,8 +343,8 @@ void web_server_poll(void)
 
     for (int i = 0; i < WEB_SLOTS; i++) {
         slot_t *s = &slots[i];
-        char method[8], path[48], form[32], visitor[16];
-        bool ready = false, idle = false;
+        char method[8], path[48], form[32], visitor[16], host[48], here[16];
+        bool ready = false, idle = false, captive = false;
         int status = 0, bytes = 0;
         uint64_t took_us = 0;
 
@@ -341,8 +367,17 @@ void web_server_poll(void)
             b = (b != NULL) ? b + 4 : "";
             snprintf(form, sizeof form, "%.*s", (int)strcspn(b, "\r\n"), b);
             ipaddr_ntoa_r(&s->ip, visitor, sizeof visitor);
+            // Which site the browser thinks it is talking to: the Host header.
+            const char *h = find_header(s->request, "Host:");
+            snprintf(host, sizeof host, "%.*s", h != NULL ? (int)strcspn(h, "\r\n") : 0, h != NULL ? h : "");
 
-            status = answer(s, method, path, form, visitor, &bytes);
+            // On the Pico's own network every name leads here (dns_server.c). A request for some
+            // other site is a phone checking for internet: send it to our page instead.
+            ipaddr_ntoa_r(&s->local_ip, here, sizeof here);
+            const ip_addr_t *ap_ip = netif_ip_addr4(&cyw43_state.netif[CYW43_ITF_AP]);
+            captive = ip_addr_eq(&s->local_ip, ap_ip) && strcmp(host, here) != 0;
+
+            status = answer(s, method, path, form, visitor, captive ? here : NULL, &bytes);
             took_us = time_us_64() - s->t_start_us;
             close_slot(s);                          // Connection: close = one request per connection
         } else if (s->state == SLOT_READING && time_us_64() - s->t_start_us > WEB_IDLE_MS * 1000ull) {
@@ -357,8 +392,8 @@ void web_server_poll(void)
         if (ready && bytes < 0) {
             printf("[web] %s %s %s -> %d NOT SENT (lwIP out of memory)\n", visitor, method, path, status);
         } else if (ready && !quiet) {
-            printf("[web] %s %s %s%s%s%s -> %d (%d bytes, %.1f ms after connect)\n",
-                   visitor, method, path,
+            printf("[web] %s %s %s%s%s%s%s -> %d (%d bytes, %.1f ms after connect)\n",
+                   visitor, method, captive ? host : "", path,        // show the site, if redirected
                    form[0] ? " [" : "", form, form[0] ? "]" : "",     // show the form data, if any
                    status, bytes, took_us / 1000.0);
         } else if (idle) {

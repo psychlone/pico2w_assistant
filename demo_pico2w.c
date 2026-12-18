@@ -17,6 +17,7 @@
 #include "temperature.h"
 #include "access_point.h"
 #include "dhcp_server.h"
+#include "dns_server.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -25,6 +26,8 @@
 #define TEST_TX_PIN  4          // GP4 = UART1 TX
 #define TEST_RX_PIN  5          // GP5 = UART1 RX
 #define TEST_BAUD    115200
+
+#define AP_AT_BOOT   1          // 1 = start the Pico's own network at power-up (for use without a router)
 
 static uint32_t uart_baud = TEST_BAUD;  // the baud the UART is ACTUALLY running at
 
@@ -183,6 +186,9 @@ int main()
         tcp_server_start();         // wait for clients on port 4242
         web_server_start();         // and for browsers on port 80
         wifi_start();               // connect at boot; wifi_poll() keeps it connected
+#if AP_AT_BOOT
+        ap_start();                 // and open our own network next to it
+#endif
     }
 
     char line[SHELL_LINE_MAX];        // the characters typed so far
@@ -203,6 +209,7 @@ int main()
         tcp_server_poll();
         web_server_poll();
         dhcp_server_poll();
+        dns_server_poll();
 
         int c = getchar_timeout_us(0);
 

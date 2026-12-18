@@ -5,6 +5,7 @@
 
 #include "access_point.h"
 #include "dhcp_server.h"
+#include "dns_server.h"
 #include "wifi_credentials.h"
 
 #if !defined(AP_SSID) || !defined(AP_PASSWORD)
@@ -28,6 +29,7 @@ void ap_start(void)
     // The driver gives the AP interface a fixed address (192.168.4.1/24).
     struct netif *netif = &cyw43_state.netif[CYW43_ITF_AP];
     dhcp_server_start(netif);
+    dns_server_start(netif);        // every name -> the Pico, so phones open its page by themselves
     ap_on = true;
     printf("[ap] network '%s' is up; join it and open http://%s/\n",
            AP_SSID, ip4addr_ntoa(netif_ip4_addr(netif)));
@@ -39,6 +41,7 @@ void ap_stop(void)
         printf("[ap] already off\n");
         return;
     }
+    dns_server_stop();
     dhcp_server_stop();
     cyw43_arch_disable_ap_mode();
     ap_on = false;

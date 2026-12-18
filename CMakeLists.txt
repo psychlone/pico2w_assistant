@@ -48,6 +48,7 @@ add_executable(demo_pico2w
         temperature.c
         access_point.c
         dhcp_server.c
+        dns_server.c
         )
 
 pico_set_program_name(demo_pico2w "demo_pico2w")
