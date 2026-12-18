@@ -32,8 +32,19 @@ static void test_uart_init(void)
     gpio_pull_up(TEST_RX_PIN);                          // idle UART line is HIGH; stops a floating/pulled-down
                                                         // RX from looking like a "break" when no wire is connected
 
-    // Internal loopback: TX is connected to RX INSIDE the chip, so no wire is needed.
-    hw_set_bits(&uart_get_hw(TEST_UART)->cr, UART_UARTCR_LBE_BITS);
+    // Lesson 2C: internal loopback starts OFF -> bytes really leave on GP4 and come back on GP5
+    // through a jumper wire. "loop on" switches the inside-the-chip shortcut back on.
+}
+
+// Internal loopback = the LBE bit in the UART's control register (CR).
+static void loopback_set(bool on)
+{
+    if (on) {
+        hw_set_bits(&uart_get_hw(TEST_UART)->cr, UART_UARTCR_LBE_BITS);     // bit = 1
+    } else {
+        hw_clear_bits(&uart_get_hw(TEST_UART)->cr, UART_UARTCR_LBE_BITS);   // bit = 0
+    }
+    printf("internal loopback %s\n", on ? "ON (no wire needed)" : "OFF (needs wire GP4 -> GP5)");
 }
 
 // Send text out of the UART, read it back, and time the round trip.
@@ -42,6 +53,16 @@ static void uart_loopback_test(const char *text)
     size_t n = strlen(text);
     char rx[LINE_MAX];
     size_t got = 0;
+
+    // throw away bytes left over from before (e.g. noise while plugging the wire in)
+    int old = 0;
+    while (uart_is_readable(TEST_UART)) {
+        uart_getc(TEST_UART);
+        old++;
+    }
+    if (old > 0) {
+        printf("(discarded %d old byte(s))\n", old);
+    }
 
     // Timeout must scale with baud: one byte takes 10 bits / baud seconds.
     // At 300 baud that's 33 ms, so a fixed 10 ms timeout would give up too early.
@@ -88,7 +109,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_on);
         printf("LED Changed to %s position\n",led_on ? "ON" : "OFF");
@@ -100,6 +121,10 @@ static void handle_command(const char *cmd)
         uart_loopback_test(cmd + 5);    // cmd + 5 = the text after "uart "
     } else if (strncmp(cmd, "baud ", 5) == 0) {
         set_baud(cmd + 5);              // cmd + 5 = the number after "baud "
+    } else if (strcmp(cmd, "loop on") == 0) {
+        loopback_set(true);
+    } else if (strcmp(cmd, "loop off") == 0) {
+        loopback_set(false);
     } else {
         printf("unknown command '%s' (type help)\n", cmd);
     }
