@@ -6,6 +6,7 @@
 
 #include "tcp_client.h"
 #include "wifi.h"
+#include "dns_lookup.h"
 
 #define TCP_SERVER_PORT   5000      // must match the port the PC server listens on
 #define TCP_TIMEOUT_MS    5000      // give up if the whole exchange takes longer
@@ -115,17 +116,22 @@ static void close_connection(void)
     pcb = NULL;
 }
 
-bool tcp_client_set_server(const char *ip_text)
+// Called by the DNS module (from the main loop) when the server's name has been looked up.
+static void on_server_found(const char *name, const ip_addr_t *ip)
 {
-    ip_addr_t ip;
-    if (!ipaddr_aton(ip_text, &ip)) {           // "192.168.0.48" -> 4 bytes
-        printf("'%s' is not an IP address\n", ip_text);
-        return false;
+    if (ip == NULL) {
+        printf("server not changed\n");
+        return;
     }
-    server_ip = ip;
+    server_ip = *ip;
     server_set = true;
     printf("server is %s port %d\n", ipaddr_ntoa(&server_ip), TCP_SERVER_PORT);
-    return true;
+}
+
+bool tcp_client_set_server(const char *name)
+{
+    server_set = false;                         // no sending until the new address is known
+    return dns_lookup_start(name, on_server_found);
 }
 
 void tcp_client_send(const char *text)

@@ -8,6 +8,7 @@
 #include "hardware/clocks.h"    // clock_get_hz()    (to know the max baud)
 #include "wifi.h"
 #include "tcp_client.h"
+#include "dns_lookup.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -111,7 +112,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip>, send <text>\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_on);
         printf("LED Changed to %s position\n",led_on ? "ON" : "OFF");
@@ -142,7 +143,9 @@ static void handle_command(const char *cmd)
     } else if (strcmp(cmd, "pm off") == 0) {
         wifi_power_save(false);
     } else if (strncmp(cmd, "server ", 7) == 0) {
-        tcp_client_set_server(cmd + 7); // cmd + 7 = the IP address after "server "
+        tcp_client_set_server(cmd + 7); // cmd + 7 = the IP address or name after "server "
+    } else if (strncmp(cmd, "lookup ", 7) == 0) {
+        dns_lookup_start(cmd + 7, NULL); // NULL = just print the result
     } else if (strncmp(cmd, "send ", 5) == 0) {
         tcp_client_send(cmd + 5);       // cmd + 5 = the text after "send "
     } else {
@@ -176,6 +179,7 @@ int main()
 
         wifi_poll();                // never blocks; runs every pass of the loop
         tcp_client_poll();          // never blocks either
+        dns_lookup_poll();          // nor this
 
         int c = getchar_timeout_us(0);
 

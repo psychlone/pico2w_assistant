@@ -3,8 +3,10 @@
 
 #include <stdbool.h>
 
-// Remember the server to talk to, e.g. "192.168.0.48". Returns false if the text is not an IP address.
-bool tcp_client_set_server(const char *ip_text);
+// Choose the server to talk to: an IP address ("192.168.0.48") or a name ("mypc.home").
+// A name is looked up with DNS first; the result is printed when it arrives.
+// Returns false if the lookup could not be started.
+bool tcp_client_set_server(const char *name);
 
 // Connect to the server, send one line of text and wait for one line back.
 // Returns straight away; tcp_client_poll() prints the result when it arrives.
