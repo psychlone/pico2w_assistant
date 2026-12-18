@@ -1,9 +1,11 @@
 #include <stdio.h>
+#include <stdlib.h>             // atoi()            (Challenge 2)
 #include <string.h>             // strcmp()
 #include <inttypes.h>           // PRIu32
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"    // the LED lives on the CYW43 WiFi chip (Lesson 1)
 #include "hardware/uart.h"      // the hardware UART blocks uart0 / uart1 (Lesson 2B)
+#include "hardware/clocks.h"    // clock_get_hz()    (to know the max baud)
 
 #define LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -11,9 +13,10 @@
 #define TEST_UART    uart1      // uart0 is reserved for stdio-over-UART later
 #define TEST_TX_PIN  4          // GP4 = UART1 TX
 #define TEST_RX_PIN  5          // GP5 = UART1 RX
-#define TEST_BAUD    115200
+#define TEST_BAUD    115200     // Challenge 1: try 9600 here and rebuild
 
 static bool led_on = false;
+static uint32_t uart_baud = TEST_BAUD;  // the baud the UART is ACTUALLY running at
 
 static void led_set(bool on)
 {
@@ -23,9 +26,11 @@ static void led_set(bool on)
 
 static void test_uart_init(void)
 {
-    uart_init(TEST_UART, TEST_BAUD);                    // 8N1 by default
+    uart_baud = uart_init(TEST_UART, TEST_BAUD);        // 8N1 by default; returns actual baud
     gpio_set_function(TEST_TX_PIN, GPIO_FUNC_UART);     // hand GP4 to the UART
     gpio_set_function(TEST_RX_PIN, GPIO_FUNC_UART);     // hand GP5 to the UART
+    gpio_pull_up(TEST_RX_PIN);                          // idle UART line is HIGH; stops a floating/pulled-down
+                                                        // RX from looking like a "break" when no wire is connected
 
     // Internal loopback: TX is connected to RX INSIDE the chip, so no wire is needed.
     hw_set_bits(&uart_get_hw(TEST_UART)->cr, UART_UARTCR_LBE_BITS);
@@ -38,11 +43,16 @@ static void uart_loopback_test(const char *text)
     char rx[LINE_MAX];
     size_t got = 0;
 
+    // Timeout must scale with baud: one byte takes 10 bits / baud seconds.
+    // At 300 baud that's 33 ms, so a fixed 10 ms timeout would give up too early.
+    uint32_t byte_us = 10u * 1000000u / uart_baud;
+    uint32_t timeout_us = 2 * byte_us + 1000;           // two byte-times + 1 ms slack
+
     absolute_time_t t0 = get_absolute_time();
     uart_puts(TEST_UART, text);
 
-    // collect the echoed bytes; give up if nothing arrives for 10 ms
-    while (got < n && uart_is_readable_within_us(TEST_UART, 10000)) {
+    // collect the echoed bytes; give up if nothing arrives within the timeout
+    while (got < n && got < LINE_MAX - 1 && uart_is_readable_within_us(TEST_UART, timeout_us)) {
         rx[got] = uart_getc(TEST_UART);
         got++;
     }
@@ -50,25 +60,46 @@ static void uart_loopback_test(const char *text)
     rx[got] = '\0';
 
     // theory: 10 bits per byte (start + 8 data + stop)
-    int64_t expected_us = (int64_t)n * 10 * 1000000 / TEST_BAUD;
+    // multiply BEFORE dividing so integer division doesn't throw away precision
+    int64_t expected_us = (int64_t)n * 10 * 1000000 / uart_baud;
 
     printf("sent %u bytes, got %u back: '%s'\n", (unsigned)n, (unsigned)got, rx);
-    printf("took %" PRId64 " us (theory %" PRId64 " us at %d baud)\n", took_us, expected_us, TEST_BAUD);
+    printf("took %" PRId64 " us (theory %" PRId64 " us at %" PRIu32 " baud)\n",
+           took_us, expected_us, uart_baud);
+}
+
+// Challenge 2: change the baud rate while running
+static void set_baud(const char *arg)
+{
+    int requested = atoi(arg);   // "abc" -> 0, "-5" -> -5
+    uint32_t max_baud = clock_get_hz(clk_peri) / 16;   // UART needs 16 clocks per bit
+
+    if (requested <= 0 || (uint32_t)requested > max_baud) {
+        printf("bad baud '%s' (use 1..%" PRIu32 ")\n", arg, max_baud);
+        return;
+    }
+
+    uart_baud = uart_set_baudrate(TEST_UART, (uint)requested);   // returns what it really got
+    float err = 100.0f * ((float)uart_baud - (float)requested) / (float)requested;
+    printf("requested %d baud, actual %" PRIu32 " baud (%+.2f%%)\n", requested, uart_baud, err);
 }
 
 // Called once a full line has been typed. cmd is a normal C string, e.g. "led on".
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_on);
         printf("LED Changed to %s position\n",led_on ? "ON" : "OFF");
     } else if (strcmp(cmd, "status") == 0) {
         uint32_t uptime_ms = to_ms_since_boot(get_absolute_time());
-        printf("uptime %" PRIu32 " ms, LED %s\n", uptime_ms, led_on ? "ON" : "OFF");
+        printf("uptime %" PRIu32 " ms, LED %s, UART %" PRIu32 " baud\n",
+               uptime_ms, led_on ? "ON" : "OFF", uart_baud);
     } else if (strncmp(cmd, "uart ", 5) == 0) {
         uart_loopback_test(cmd + 5);    // cmd + 5 = the text after "uart "
+    } else if (strncmp(cmd, "baud ", 5) == 0) {
+        set_baud(cmd + 5);              // cmd + 5 = the number after "baud "
     } else {
         printf("unknown command '%s' (type help)\n", cmd);
     }
@@ -84,87 +115,87 @@ int main()
     led_set(false);
     test_uart_init();
 
-    char line[LINE_MAX];       // the characters typed so far
+    char line[LINE_MAX];        // the characters typed so far
     int len = 0;                // how many are in line[]
     bool line_overflow = false; // will change if we exceed terminal text limit
-    
+
     printf(">>> ");
-    // remember what last CR was
+    // remember whether the last character was CR
     bool last_cr_was = false;
 
     while (true) {
 
-    int c = getchar_timeout_us(0);
+        int c = getchar_timeout_us(0);
 
-    if (c == PICO_ERROR_TIMEOUT) {
-        sleep_ms(1);
-        continue;
-    }
-
-    // Handle Enter (CR or LF)
-    if (c == '\r' || c == '\n') {
-
-        // Ignore LF immediately following CR
-        if (c == '\n' && last_cr_was) {
-            last_cr_was = false;
+        if (c == PICO_ERROR_TIMEOUT) {
+            sleep_ms(1);
             continue;
         }
 
-        last_cr_was = (c == '\r');
-        printf("\r\n");
+        // Handle Enter (CR or LF)
+        if (c == '\r' || c == '\n') {
 
-        if (line_overflow) {
-            // Discard the oversized command
-            line_overflow = false;
-        }
-        else if (len > 0) {
-            line[len] = '\0';
-            handle_command(line);
-        }
+            // Ignore LF immediately following CR
+            if (c == '\n' && last_cr_was) {
+                last_cr_was = false;
+                continue;
+            }
 
-        // Reset input buffer
-        len = 0;
-        line[0] = '\0';
+            last_cr_was = (c == '\r');
+            printf("\r\n");
 
-        printf(">>> ");
-    }
-    else {
-        last_cr_was = false;
-
-        // Ignore everything until Enter after overflow
-        if (line_overflow) {
-            continue;
-        }
-
-        // Handle Backspace
-        if (c == 8 || c == 127) {
-
-            if (len > 0) {
-                len--;
+            if (line_overflow) {
+                // Discard the oversized command
+                line_overflow = false;
+            }
+            else if (len > 0) {
                 line[len] = '\0';
-                printf("\b \b");
+                handle_command(line);
+            }
+
+            // Reset input buffer
+            len = 0;
+            line[0] = '\0';
+
+            printf(">>> ");
+        }
+        else {
+            last_cr_was = false;
+
+            // Ignore everything until Enter after overflow
+            if (line_overflow) {
+                continue;
+            }
+
+            // Handle Backspace
+            if (c == 8 || c == 127) {
+
+                if (len > 0) {
+                    len--;
+                    line[len] = '\0';
+                    printf("\b \b");
+                }
+            }
+
+            // Handle normal characters
+            else if (c >= 32 && c <= 126) {
+
+                if (len < LINE_MAX - 1) {
+                    line[len++] = (char)c;
+                    putchar(c);
+                }
+                else {
+                    // More than 40 characters entered
+                    line_overflow = true;
+                    len = 0;
+                    line[0] = '\0';
+
+                    // Clear terminal screen
+                    printf("\033[2J\033[H"); // ANSI sequence to clear terminal
+                    printf("\nExceeding 40 character limit!\r\n");
+                    printf("Command cleared. Press Enter to continue.\r\n");
+                }
             }
         }
-
-        // Handle normal characters
-        else if (c >= 32 && c <= 126) {
-
-            if (len < LINE_MAX - 1) {
-                line[len++] = (char)c;
-                putchar(c);
-            }
-            else {
-                // More than 40 characters entered
-                line_overflow = true;
-                len = 0;
-                line[0] = '\0';
-
-                // Clear terminal screen
-                printf("\033[2J \033[H"); //ANSI Sequence to clear terminal
-                printf("\nExceeding 40 character limit!\r\n");
-                printf("Command cleared. Press Enter to continue.\r\n");
-            }
-        }
-    }
     } // end of main while loop
-}// end of int main()
+} // end of int main()
