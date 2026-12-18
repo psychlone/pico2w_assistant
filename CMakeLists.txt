@@ -41,6 +41,7 @@ add_executable(demo_pico2w
         tcp_client.c
         dns_lookup.c
         http_client.c
+        ntp_client.c
         )
 
 pico_set_program_name(demo_pico2w "demo_pico2w")

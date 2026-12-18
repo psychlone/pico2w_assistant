@@ -10,6 +10,7 @@
 #include "tcp_client.h"
 #include "dns_lookup.h"
 #include "http_client.h"
+#include "ntp_client.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -113,7 +114,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_on);
         printf("LED Changed to %s position\n",led_on ? "ON" : "OFF");
@@ -149,6 +150,10 @@ static void handle_command(const char *cmd)
         dns_lookup_start(cmd + 7, NULL); // NULL = just print the result
     } else if (strncmp(cmd, "get ", 4) == 0) {
         http_get(cmd + 4);              // cmd + 4 = the address after "get "
+    } else if (strcmp(cmd, "ntp") == 0) {
+        ntp_sync();
+    } else if (strcmp(cmd, "time") == 0) {
+        ntp_print_time();
     } else if (strncmp(cmd, "send ", 5) == 0) {
         tcp_client_send(cmd + 5);       // cmd + 5 = the text after "send "
     } else {
@@ -184,6 +189,7 @@ int main()
         tcp_client_poll();          // never blocks either
         dns_lookup_poll();          // nor this
         http_client_poll();
+        ntp_client_poll();
 
         int c = getchar_timeout_us(0);
 
