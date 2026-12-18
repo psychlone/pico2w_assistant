@@ -12,7 +12,9 @@
 
 // --- Memory ---
 #define MEM_ALIGNMENT               4     // 32-bit CPU: keep buffers on 4-byte boundaries
-#define MEM_SIZE                    4000  // bytes in lwIP's general memory pool
+#define MEM_SIZE                    16000 // bytes in lwIP's general memory pool; holds all data being
+                                          // sent until it is acknowledged. Each TCP segment takes
+                                          // ~1.5 KB here, so 4 web answers of 2 segments need ~12 KB.
 #define PBUF_POOL_SIZE              24    // number of packet buffers (pbufs) for received data
 #define MEMP_NUM_TCP_SEG            32    // TCP segments that can be queued at once
 #define MEMP_NUM_ARP_QUEUE          10    // packets waiting for an ARP answer

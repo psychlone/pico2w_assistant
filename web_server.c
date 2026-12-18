@@ -162,42 +162,70 @@ static void close_slot(slot_t *s)
     s->state = SLOT_FREE;
 }
 
-// Fill 'body' with the home page. Returns its length.
-static int build_page(char *body, size_t size, const char *visitor)
+// The home page never changes: the numbers are filled in by the JavaScript at the bottom,
+// which asks /api/status once a second. 'const' keeps it in flash, not RAM.
+// HTML and JavaScript accept single quotes, which saves escaping every " in C.
+static const char PAGE_HTML[] =
+    "<!DOCTYPE html>\n"
+    "<html><head><meta charset='utf-8'>\n"
+    "<meta name='viewport' content='width=device-width'>\n"
+    "<title>PicoW</title></head>\n"
+    "<body style='font-family:sans-serif'>\n"
+    "<h1>Hello from the Pico 2 W</h1>\n"
+    "<p>LED: <b id='led'>?</b></p>\n"
+    "<p><button onclick=\"setLed('on')\">LED on</button>\n"
+    "   <button onclick=\"setLed('off')\">LED off</button></p>\n"
+    "<p>Uptime: <span id='up'>?</span></p>\n"
+    "<p>Chip temperature: <span id='temp'>?</span> &deg;C</p>\n"
+    "<p>WiFi signal: <span id='rssi'>?</span> dBm</p>\n"
+    "<p>Pages served: <span id='pages'>?</span></p>\n"
+    "<p>You are: <span id='you'>?</span></p>\n"
+    "<p id='state'>connecting...</p>\n"
+    "<script>\n"
+    "function el(id) { return document.getElementById(id); }\n"
+    "function show(s) {\n"
+    "  el('led').textContent = s.led ? 'ON' : 'OFF';\n"
+    "  var t = s.uptime_s;\n"
+    "  el('up').textContent = Math.floor(t / 3600) + ' h ' + Math.floor(t / 60) % 60 + ' min ' + t % 60 + ' s';\n"
+    "  el('temp').textContent = s.temp_c.toFixed(1);\n"
+    "  el('rssi').textContent = s.rssi;\n"
+    "  el('pages').textContent = s.pages;\n"
+    "  el('you').textContent = s.you;\n"
+    "  el('state').textContent = 'live';\n"
+    "}\n"
+    "function failed() { el('state').textContent = 'Pico not answering'; }\n"
+    "function refresh() {\n"
+    "  fetch('/api/status')\n"
+    "    .then(function (r) { return r.json(); })\n"
+    "    .then(show, failed)\n"
+    "    .finally(function () { setTimeout(refresh, 1000); });\n"
+    "}\n"
+    "function setLed(v) {\n"
+    "  fetch('/api/led', { method: 'POST', body: 'led=' + v })\n"
+    "    .then(function (r) { return r.json(); })\n"
+    "    .then(show, failed);\n"
+    "}\n"
+    "refresh();\n"
+    "</script>\n"
+    "</body></html>\n";
+
+// Fill 'out' with the current state as JSON. Returns its length.
+static int build_status(char *out, size_t size, const char *visitor)
 {
     uint32_t up_s = to_ms_since_boot(get_absolute_time()) / 1000;
     int32_t rssi = 0;
     cyw43_wifi_get_rssi(&cyw43_state, &rssi);
 
-    return snprintf(body, size,
-        "<!DOCTYPE html>\n"
-        "<html><head><meta charset=\"utf-8\">\n"
-        "<meta name=\"viewport\" content=\"width=device-width\">\n"
-        "<title>PicoW</title></head>\n"
-        "<body style=\"font-family:sans-serif\">\n"
-        "<h1>Hello from the Pico 2 W</h1>\n"
-        "<p>LED: <b>%s</b></p>\n"
-        "<form method=\"post\" action=\"/led\">\n"
-        "  <button name=\"led\" value=\"on\">LED on</button>\n"
-        "  <button name=\"led\" value=\"off\">LED off</button>\n"
-        "</form>\n"
-        "<p>Uptime: %lu h %02lu min %02lu s</p>\n"
-        "<p>Chip temperature: %.1f &deg;C</p>\n"
-        "<p>WiFi signal: %ld dBm</p>\n"
-        "<p>Pages served: %d</p>\n"
-        "<p>You are: %s</p>\n"
-        "<p><a href=\"/\">Refresh</a></p>\n"
-        "</body></html>\n",
-        led_get() ? "ON" : "OFF",
-        (unsigned long)(up_s / 3600), (unsigned long)(up_s / 60 % 60), (unsigned long)(up_s % 60),
-        (double)temperature_read_c(), (long)rssi, page_count, visitor);
+    return snprintf(out, size,
+        "{\"led\":%s,\"temp_c\":%.1f,\"uptime_s\":%lu,\"rssi\":%ld,\"pages\":%d,\"you\":\"%s\"}\n",
+        led_get() ? "true" : "false", (double)temperature_read_c(), (unsigned long)up_s,
+        (long)rssi, page_count, visitor);
 }
 
 static const char *reason_text(int status)
 {
     switch (status) {
     case 200: return "OK";
-    case 303: return "See Other";
     case 400: return "Bad Request";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
@@ -206,50 +234,59 @@ static const char *reason_text(int status)
 }
 
 // Build and queue the answer for one request. 'form' is the request body (e.g. "led=on").
-// Call with the lwIP lock held. Returns the HTTP status sent; *bytes = how many bytes were queued.
+// Call with the lwIP lock held. Returns the HTTP status sent;
+// *bytes = how many bytes were queued, or -1 if lwIP had no room for them.
 static int answer(slot_t *s, const char *method, const char *path, const char *form,
                   const char *visitor, int *bytes)
 {
-    static char body[1024];         // static: too big to put on the stack comfortably
+    static char text[256];          // short answers that change: JSON or an error message
     char header[200];
-    int status;
+    const char *body = text;        // what to send: 'text', or the page in flash
     int body_len;
+    int status = 200;
+    const char *type  = "text/plain";
+    const char *extra = "";         // one optional header line
     bool is_get  = strcmp(method, "GET") == 0;
     bool is_post = strcmp(method, "POST") == 0;
 
     if (strcmp(path, "/") == 0 && is_get) {
-        status = 200;
         page_count++;
-        body_len = build_page(body, sizeof body, visitor);
-    } else if (strcmp(path, "/led") == 0 && is_post) {
+        body = PAGE_HTML;
+        body_len = sizeof PAGE_HTML - 1;    // sizeof counts the '\0' at the end
+        type = "text/html; charset=utf-8";
+    } else if (strcmp(path, "/api/status") == 0 && is_get) {
+        body_len = build_status(text, sizeof text, visitor);
+        type = "application/json";
+    } else if (strcmp(path, "/api/led") == 0 && is_post) {
         if (strcmp(form, "led=on") == 0) {
             led_set(true);
-            status = 303;
         } else if (strcmp(form, "led=off") == 0) {
             led_set(false);
-            status = 303;
         } else {
             status = 400;
         }
-        body_len = snprintf(body, sizeof body, status == 303 ? "Done, see /\n" : "Expected led=on or led=off\n");
-    } else if (strcmp(path, "/") == 0 || strcmp(path, "/led") == 0) {
-        status = 405;                   // right path, wrong method
-        body_len = snprintf(body, sizeof body, "Use %s for %s\n", strcmp(path, "/") == 0 ? "GET" : "POST", path);
+        if (status == 200) {
+            body_len = build_status(text, sizeof text, visitor);   // answer with the new state
+            type = "application/json";
+        } else {
+            body_len = snprintf(text, sizeof text, "Expected led=on or led=off\n");
+        }
+    } else if (strcmp(path, "/") == 0 || strcmp(path, "/api/status") == 0) {
+        status = 405;                       // right path, wrong method
+        extra = "Allow: GET\r\n";
+        body_len = snprintf(text, sizeof text, "Use GET for %s\n", path);
+    } else if (strcmp(path, "/api/led") == 0) {
+        status = 405;
+        extra = "Allow: POST\r\n";
+        body_len = snprintf(text, sizeof text, "Use POST for %s\n", path);
     } else {
         status = 404;
-        body_len = snprintf(body, sizeof body, "Nothing here: %s\n", path);
+        body_len = snprintf(text, sizeof text, "Nothing here: %s\n", path);
     }
-    if (body_len >= (int)sizeof body) {
-        body_len = sizeof body - 1;     // snprintf returns the length it WANTED; it wrote less
+    if (body == text && body_len >= (int)sizeof text) {
+        body_len = sizeof text - 1;         // snprintf returns the length it WANTED; it wrote less
     }
 
-    const char *type  = status == 200 ? "text/html; charset=utf-8" : "text/plain";
-    const char *extra = "";
-    if (status == 303) {
-        extra = "Location: /\r\n";      // "go and GET / now"
-    } else if (status == 405) {
-        extra = strcmp(path, "/") == 0 ? "Allow: GET\r\n" : "Allow: POST\r\n";
-    }
     int header_len = snprintf(header, sizeof header,
         "HTTP/1.1 %d %s\r\n"
         "Content-Type: %s\r\n"
@@ -259,10 +296,12 @@ static int answer(slot_t *s, const char *method, const char *path, const char *f
         "\r\n",
         status, reason_text(status), type, body_len, extra);
 
-    tcp_write(s->pcb, header, header_len, TCP_WRITE_FLAG_COPY | TCP_WRITE_FLAG_MORE);
-    tcp_write(s->pcb, body, body_len, TCP_WRITE_FLAG_COPY);
+    // lwIP copies the data into its memory pool (MEM_SIZE in lwipopts.h). That can fail when
+    // several answers are waiting to be acknowledged at once, so check the result.
+    err_t e1 = tcp_write(s->pcb, header, header_len, TCP_WRITE_FLAG_COPY | TCP_WRITE_FLAG_MORE);
+    err_t e2 = tcp_write(s->pcb, body, body_len, TCP_WRITE_FLAG_COPY);
     tcp_output(s->pcb);
-    *bytes = header_len + body_len;
+    *bytes = (e1 == ERR_OK && e2 == ERR_OK) ? header_len + body_len : -1;
     return status;
 }
 
@@ -313,7 +352,11 @@ void web_server_poll(void)
         }
         cyw43_arch_lwip_end();
 
-        if (ready) {
+        // An open page asks /api/status every second: don't print those unless they fail.
+        bool quiet = status == 200 && bytes >= 0 && strcmp(path, "/api/status") == 0;
+        if (ready && bytes < 0) {
+            printf("[web] %s %s %s -> %d NOT SENT (lwIP out of memory)\n", visitor, method, path, status);
+        } else if (ready && !quiet) {
             printf("[web] %s %s %s%s%s%s -> %d (%d bytes, %.1f ms after connect)\n",
                    visitor, method, path,
                    form[0] ? " [" : "", form, form[0] ? "]" : "",     // show the form data, if any
