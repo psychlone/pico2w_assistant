@@ -6,14 +6,7 @@
 #include "lwip/netif.h"         // netif_ip4_addr() etc.
 
 #include "wifi.h"
-
-// The WiFi name and password live in a file that git ignores.
-#if __has_include("wifi_credentials.h")
-#include "wifi_credentials.h"
-#else
-#error "Copy wifi_credentials.example.h to wifi_credentials.h and put your WiFi name and password in it"
-#endif
-
+#include "settings.h"           // the home network's name and password
 #define WIFI_COUNTRY        CYW43_COUNTRY_UK   // allowed channels: 1..13
 #define WIFI_CONNECT_MS     30000              // give up joining after this long
 #define WIFI_MAX_NETWORKS   20                 // rows in the scan table
@@ -175,13 +168,14 @@ static void enter_state(wifi_state_t new_state)
 // Start one connection attempt (non-blocking).
 static void begin_connect(void)
 {
+    const settings_t *s = settings_get();
     enter_state(WIFI_CONNECTING);
-    printf("[wifi] connecting to '%s'\n", WIFI_SSID);       // never print the password
+    printf("[wifi] connecting to '%s'\n", s->wifi_ssid);    // never print the password
     connect_started = get_absolute_time();
     state_deadline  = make_timeout_time_ms(WIFI_CONNECT_MS);
     last_status     = 99;
     // WPA3_WPA2 works with WPA2 routers and with WPA2/WPA3 "transition mode" routers.
-    int err = cyw43_arch_wifi_connect_async(WIFI_SSID, WIFI_PASSWORD, CYW43_AUTH_WPA3_WPA2_AES_PSK);
+    int err = cyw43_arch_wifi_connect_async(s->wifi_ssid, s->wifi_password, CYW43_AUTH_WPA3_WPA2_AES_PSK);
     if (err != 0) {
         printf("[wifi] could not start (error %d)\n", err);
     }
@@ -244,7 +238,9 @@ void wifi_poll(void)
 void wifi_start(void)
 {
     retry_ms = WIFI_RETRY_MIN_MS;
-    if (state == WIFI_IDLE) {
+    if (settings_get()->wifi_ssid[0] == '\0') {
+        printf("[wifi] no home network saved: set one up from the Pico's own network\n");
+    } else if (state == WIFI_IDLE) {
         begin_connect();
     } else {
         printf("[wifi] already %s\n", state_name(state));

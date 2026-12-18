@@ -9,6 +9,8 @@
 #include "web_server.h"
 #include "led.h"
 #include "temperature.h"
+#include "settings.h"
+#include "wifi.h"
 
 #define WEB_PORT        80          // the standard HTTP port: browsers use it when no port is given
 #define WEB_SLOTS       4           // browsers often open 2-3 connections at once
@@ -199,6 +201,12 @@ static const char PAGE_HTML[] =
     "<p>Pages served: <span id='pages'>?</span></p>\n"
     "<p>You are: <span id='you'>?</span></p>\n"
     "<p id='state'>connecting...</p>\n"
+    "<h2>Home WiFi</h2>\n"
+    "<p>Saved network: <b id='ssid'>?</b> (<span id='sta'>?</span>)</p>\n"
+    "<p><input id='s' placeholder='network name' maxlength='32'><br>\n"
+    "   <input id='p' type='password' placeholder='password' maxlength='63'><br>\n"
+    "   <button onclick='saveWifi()'>Save and connect</button></p>\n"
+    "<p id='msg'></p>\n"
     "<script>\n"
     "function el(id) { return document.getElementById(id); }\n"
     "function show(s) {\n"
@@ -209,7 +217,15 @@ static const char PAGE_HTML[] =
     "  el('rssi').textContent = s.rssi;\n"
     "  el('pages').textContent = s.pages;\n"
     "  el('you').textContent = s.you;\n"
+    "  el('ssid').textContent = s.wifi_ssid || '(none)';\n"
+    "  el('sta').textContent = s.wifi_up ? 'connected' : 'not connected';\n"
     "  el('state').textContent = 'live';\n"
+    "}\n"
+    "function saveWifi() {\n"
+    "  var body = new URLSearchParams({ ssid: el('s').value, password: el('p').value });\n"
+    "  fetch('/api/wifi', { method: 'POST', body: body })\n"
+    "    .then(function (r) { return r.text(); })\n"
+    "    .then(function (t) { el('msg').textContent = t; }, failed);\n"
     "}\n"
     "function failed() { el('state').textContent = 'Pico not answering'; }\n"
     "function refresh() {\n"
@@ -234,10 +250,96 @@ static int build_status(char *out, size_t size, const char *visitor)
     int32_t rssi = 0;
     cyw43_wifi_get_rssi(&cyw43_state, &rssi);
 
+    // The SSID can be printed inside "..." safely: saving one with " or \ in it is refused.
     return snprintf(out, size,
-        "{\"led\":%s,\"temp_c\":%.1f,\"uptime_s\":%lu,\"rssi\":%ld,\"pages\":%d,\"you\":\"%s\"}\n",
+        "{\"led\":%s,\"temp_c\":%.1f,\"uptime_s\":%lu,\"rssi\":%ld,\"pages\":%d,\"you\":\"%s\","
+        "\"wifi_ssid\":\"%s\",\"wifi_up\":%s}\n",
         led_get() ? "true" : "false", (double)temperature_read_c(), (unsigned long)up_s,
-        (long)rssi, page_count, visitor);
+        (long)rssi, page_count, visitor, settings_get()->wifi_ssid, wifi_is_up() ? "true" : "false");
+}
+
+// True if this connection came in on the Pico's own network (not the home network).
+static bool on_own_network(const slot_t *s)
+{
+    return ip_addr_eq(&s->local_ip, netif_ip_addr4(&cyw43_state.netif[CYW43_ITF_AP]));
+}
+
+// Hex digit -> value, or -1.
+static int hex_value(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// Find "name=value" in a form body like "ssid=My+Net&password=a%26b" and copy the value,
+// URL-decoded ('+' -> space, "%26" -> '&'), into 'out'. Returns false if the field is missing
+// or the value doesn't fit.
+static bool form_value(const char *form, const char *name, char *out, size_t size)
+{
+    size_t n = strlen(name);
+    const char *p = form;
+    while (p != NULL) {
+        if (strncmp(p, name, n) == 0 && p[n] == '=') {
+            p += n + 1;
+            size_t o = 0;
+            while (*p != '\0' && *p != '&') {
+                char c = *p++;
+                if (c == '+') {
+                    c = ' ';
+                } else if (c == '%' && hex_value(p[0]) >= 0 && hex_value(p[1]) >= 0) {
+                    c = (char)(hex_value(p[0]) * 16 + hex_value(p[1]));
+                    p += 2;
+                }
+                if (o + 1 >= size) {
+                    return false;               // too long
+                }
+                out[o++] = c;
+            }
+            out[o] = '\0';
+            return true;
+        }
+        p = strchr(p, '&');                     // next field
+        if (p != NULL) {
+            p++;
+        }
+    }
+    return false;
+}
+
+// Main loop only: a new home network to save, set by answer() and acted on by web_server_poll()
+// after the lwIP lock is released.
+static settings_t pending;
+static bool       pending_save = false;
+
+// Check and remember the WiFi form. Returns the HTTP status; 'msg' gets the text for the page.
+static int take_wifi_form(const char *form, char *msg, size_t size)
+{
+    settings_t s;
+    memset(&s, 0, sizeof s);
+    if (!form_value(form, "ssid", s.wifi_ssid, sizeof s.wifi_ssid)
+        || !form_value(form, "password", s.wifi_password, sizeof s.wifi_password)) {
+        snprintf(msg, size, "Name or password missing or too long\n");
+        return 400;
+    }
+    if (strpbrk(s.wifi_ssid, "\"\\") != NULL) {
+        snprintf(msg, size, "Network names with \" or \\ are not supported\n");
+        return 400;
+    }
+    size_t pw = strlen(s.wifi_password);
+    if (s.wifi_ssid[0] != '\0' && pw != 0 && pw < 8) {
+        snprintf(msg, size, "WiFi passwords have at least 8 characters\n");
+        return 400;
+    }
+    pending = s;
+    pending_save = true;
+    if (s.wifi_ssid[0] == '\0') {
+        snprintf(msg, size, "Saved: no home network.\n");
+    } else {
+        snprintf(msg, size, "Saved. Connecting to '%s' (this page may pause for a moment)...\n", s.wifi_ssid);
+    }
+    return 200;
 }
 
 static const char *reason_text(int status)
@@ -246,6 +348,7 @@ static const char *reason_text(int status)
     case 200: return "OK";
     case 302: return "Found";
     case 400: return "Bad Request";
+    case 403: return "Forbidden";
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     default:  return "Error";
@@ -297,11 +400,19 @@ static int answer(slot_t *s, const char *method, const char *path, const char *f
         } else {
             body_len = snprintf(text, sizeof text, "Expected led=on or led=off\n");
         }
+    } else if (strcmp(path, "/api/wifi") == 0 && is_post) {
+        if (on_own_network(s)) {
+            status = take_wifi_form(form, text, sizeof text);
+        } else {
+            status = 403;                   // anyone on the home network could otherwise change it
+            snprintf(text, sizeof text, "Change WiFi settings from the Pico's own network\n");
+        }
+        body_len = strlen(text);
     } else if (strcmp(path, "/") == 0 || strcmp(path, "/api/status") == 0) {
         status = 405;                       // right path, wrong method
         extra = "Allow: GET\r\n";
         body_len = snprintf(text, sizeof text, "Use GET for %s\n", path);
-    } else if (strcmp(path, "/api/led") == 0) {
+    } else if (strcmp(path, "/api/led") == 0 || strcmp(path, "/api/wifi") == 0) {
         status = 405;
         extra = "Allow: POST\r\n";
         body_len = snprintf(text, sizeof text, "Use POST for %s\n", path);
@@ -343,7 +454,8 @@ void web_server_poll(void)
 
     for (int i = 0; i < WEB_SLOTS; i++) {
         slot_t *s = &slots[i];
-        char method[8], path[48], form[32], visitor[16], host[48], here[16];
+        static char form[320];                      // static: kept off the stack (the WiFi form is long)
+        char method[8], path[48], visitor[16], host[48], here[16];
         bool ready = false, idle = false, captive = false;
         int status = 0, bytes = 0;
         uint64_t took_us = 0;
@@ -374,12 +486,14 @@ void web_server_poll(void)
             // On the Pico's own network every name leads here (dns_server.c). A request for some
             // other site is a phone checking for internet: send it to our page instead.
             ipaddr_ntoa_r(&s->local_ip, here, sizeof here);
-            const ip_addr_t *ap_ip = netif_ip_addr4(&cyw43_state.netif[CYW43_ITF_AP]);
-            captive = ip_addr_eq(&s->local_ip, ap_ip) && strcmp(host, here) != 0;
+            captive = on_own_network(s) && strcmp(host, here) != 0;
 
             status = answer(s, method, path, form, visitor, captive ? here : NULL, &bytes);
             took_us = time_us_64() - s->t_start_us;
             close_slot(s);                          // Connection: close = one request per connection
+            if (strcmp(path, "/api/wifi") == 0) {
+                strcpy(form, "form hidden: it holds a password");
+            }
         } else if (s->state == SLOT_READING && time_us_64() - s->t_start_us > WEB_IDLE_MS * 1000ull) {
             idle = true;
             ipaddr_ntoa_r(&s->ip, visitor, sizeof visitor);
@@ -398,6 +512,16 @@ void web_server_poll(void)
                    status, bytes, took_us / 1000.0);
         } else if (idle) {
             printf("[web] %s sent nothing for %d s: closed\n", visitor, WEB_IDLE_MS / 1000);
+        }
+    }
+
+    // A new home network arrived: save it and reconnect. Done here, outside the lwIP lock,
+    // because writing flash stops everything (interrupts too) for a few tens of ms.
+    if (pending_save) {
+        pending_save = false;
+        if (settings_save(&pending)) {
+            wifi_stop();
+            wifi_start();                   // uses the new settings (or does nothing if none)
         }
     }
 }

@@ -11,7 +11,7 @@ bool wifi_init(void);
 void wifi_poll(void);
 
 // Connection control
-void wifi_start(void);        // connect to the network from wifi_credentials.h and keep reconnecting
+void wifi_start(void);        // connect to the saved home network (settings.h) and keep reconnecting
 void wifi_stop(void);         // disconnect and stop reconnecting
 void wifi_drop(void);         // break the link without stopping (to test reconnecting)
 bool wifi_is_up(void);        // true when connected with an IP address

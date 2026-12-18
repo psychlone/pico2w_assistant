@@ -18,6 +18,7 @@
 #include "access_point.h"
 #include "dhcp_server.h"
 #include "dns_server.h"
+#include "settings.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -116,7 +117,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -156,6 +157,19 @@ static void handle_command(const char *cmd)
         ntp_sync();
     } else if (strcmp(cmd, "time") == 0) {
         ntp_print_time();
+    } else if (strcmp(cmd, "settings") == 0) {
+        settings_print();
+    } else if (strcmp(cmd, "settings reset") == 0) {
+        if (settings_reset()) {
+            wifi_stop();
+            wifi_start();                       // back to the compiled-in network, if there is one
+        }
+    } else if (strcmp(cmd, "forget") == 0) {
+        settings_t none = { 0 };                // every field zero: no home network
+        if (settings_save(&none)) {
+            wifi_stop();
+            printf("home network forgotten (set a new one from the Pico's own network)\n");
+        }
     } else if (strcmp(cmd, "ap on") == 0) {
         ap_start();
     } else if (strcmp(cmd, "ap off") == 0) {
@@ -175,6 +189,7 @@ int main()
 {
     stdio_init_all();
 
+    settings_init();            // saved home network (or the defaults)
     bool wifi_ok = wifi_init();
     if (!wifi_ok) {
         printf("wifi_init failed\n");

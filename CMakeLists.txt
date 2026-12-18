@@ -49,6 +49,7 @@ add_executable(demo_pico2w
         access_point.c
         dhcp_server.c
         dns_server.c
+        settings.c
         )
 
 pico_set_program_name(demo_pico2w "demo_pico2w")
@@ -61,7 +62,9 @@ pico_enable_stdio_usb(demo_pico2w 1)
 # Add the standard library to the build
 target_link_libraries(demo_pico2w
         pico_stdlib
-        hardware_adc)                                # ADC: the on-chip temperature sensor
+        hardware_adc                                 # ADC: the on-chip temperature sensor
+        hardware_flash                               # erase/program the flash chip
+        pico_flash)                                  # flash_safe_execute(): write flash safely
 
 # Add the standard include files to the build
 target_include_directories(demo_pico2w PRIVATE
