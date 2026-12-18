@@ -1,11 +1,14 @@
 #include <stdio.h>
+#include <stdlib.h>             // atoi()
 #include <string.h>             // strstr(), strncmp(), strcspn(), strlen()
+#include <strings.h>            // strncasecmp()
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "lwip/tcp.h"
 
 #include "web_server.h"
 #include "led.h"
+#include "temperature.h"
 
 #define WEB_PORT        80          // the standard HTTP port: browsers use it when no port is given
 #define WEB_SLOTS       4           // browsers often open 2-3 connections at once
@@ -15,7 +18,7 @@
 typedef enum {
     SLOT_FREE,      // not in use
     SLOT_READING,   // connected, request still arriving
-    SLOT_READY,     // the whole request has arrived ("\r\n\r\n" seen)
+    SLOT_READY,     // the whole request has arrived (headers + body)
 } slot_state_t;
 
 // One slot per connection.
@@ -33,6 +36,20 @@ static slot_t slots[WEB_SLOTS];
 static struct tcp_pcb *listener = NULL;
 static int    busy_refused = 0;
 static int    page_count = 0;       // only used by the main loop
+
+// Value of the Content-Length header, or 0 if there is none. Header names ignore case.
+static int content_length(const char *request)
+{
+    const char *p = request;
+    while ((p = strstr(p, "\r\n")) != NULL) {
+        p += 2;                         // start of the next header line
+        if (strncasecmp(p, "Content-Length:", 15) == 0) {
+            int n = atoi(p + 15);       // atoi skips the space after the ':'
+            return n > 0 ? n : 0;
+        }
+    }
+    return 0;
+}
 
 // ---------------------------------------------------------------------------
 // Callbacks: lwIP calls these from the background. 'arg' is the slot (set with tcp_arg).
@@ -55,8 +72,16 @@ static err_t on_recv(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err)
     tcp_recved(tpcb, p->tot_len);
     pbuf_free(p);
 
-    // The request ends with an empty line: "\r\n\r\n". If it doesn't fit, answer what we have.
-    if (strstr(s->request, "\r\n\r\n") != NULL || s->len == WEB_REQUEST_MAX) {
+    // The headers end with an empty line: "\r\n\r\n". After that come Content-Length bytes of body
+    // (none for GET). If it doesn't fit, answer what we have.
+    char *end = strstr(s->request, "\r\n\r\n");
+    if (end != NULL) {
+        size_t header_len = (end + 4) - s->request;
+        if (s->len >= header_len + content_length(s->request)) {
+            s->state = SLOT_READY;
+        }
+    }
+    if (s->len == WEB_REQUEST_MAX) {
         s->state = SLOT_READY;
     }
     return ERR_OK;
@@ -152,9 +177,12 @@ static int build_page(char *body, size_t size, const char *visitor)
         "<body style=\"font-family:sans-serif\">\n"
         "<h1>Hello from the Pico 2 W</h1>\n"
         "<p>LED: <b>%s</b></p>\n"
-        "<p><a href=\"/led/on\"><button>LED on</button></a>\n"
-        "   <a href=\"/led/off\"><button>LED off</button></a></p>\n"
+        "<form method=\"post\" action=\"/led\">\n"
+        "  <button name=\"led\" value=\"on\">LED on</button>\n"
+        "  <button name=\"led\" value=\"off\">LED off</button>\n"
+        "</form>\n"
         "<p>Uptime: %lu h %02lu min %02lu s</p>\n"
+        "<p>Chip temperature: %.1f &deg;C</p>\n"
         "<p>WiFi signal: %ld dBm</p>\n"
         "<p>Pages served: %d</p>\n"
         "<p>You are: %s</p>\n"
@@ -162,30 +190,51 @@ static int build_page(char *body, size_t size, const char *visitor)
         "</body></html>\n",
         led_get() ? "ON" : "OFF",
         (unsigned long)(up_s / 3600), (unsigned long)(up_s / 60 % 60), (unsigned long)(up_s % 60),
-        (long)rssi, page_count, visitor);
+        (double)temperature_read_c(), (long)rssi, page_count, visitor);
 }
 
-// Build and queue the answer for one request. Call with the lwIP lock held.
-// Returns the HTTP status sent; *bytes = how many bytes were queued.
-static int answer(slot_t *s, const char *method, const char *path, const char *visitor, int *bytes)
+static const char *reason_text(int status)
+{
+    switch (status) {
+    case 200: return "OK";
+    case 303: return "See Other";
+    case 400: return "Bad Request";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    default:  return "Error";
+    }
+}
+
+// Build and queue the answer for one request. 'form' is the request body (e.g. "led=on").
+// Call with the lwIP lock held. Returns the HTTP status sent; *bytes = how many bytes were queued.
+static int answer(slot_t *s, const char *method, const char *path, const char *form,
+                  const char *visitor, int *bytes)
 {
     static char body[1024];         // static: too big to put on the stack comfortably
-    char header[160];
+    char header[200];
     int status;
     int body_len;
+    bool is_get  = strcmp(method, "GET") == 0;
+    bool is_post = strcmp(method, "POST") == 0;
 
-    if (strcmp(method, "GET") != 0) {
-        status = 405;
-        body_len = snprintf(body, sizeof body, "Only GET is supported\n");
-    } else if (strcmp(path, "/") == 0 || strcmp(path, "/led/on") == 0 || strcmp(path, "/led/off") == 0) {
-        if (strcmp(path, "/led/on") == 0) {
-            led_set(true);
-        } else if (strcmp(path, "/led/off") == 0) {
-            led_set(false);
-        }
+    if (strcmp(path, "/") == 0 && is_get) {
         status = 200;
         page_count++;
         body_len = build_page(body, sizeof body, visitor);
+    } else if (strcmp(path, "/led") == 0 && is_post) {
+        if (strcmp(form, "led=on") == 0) {
+            led_set(true);
+            status = 303;
+        } else if (strcmp(form, "led=off") == 0) {
+            led_set(false);
+            status = 303;
+        } else {
+            status = 400;
+        }
+        body_len = snprintf(body, sizeof body, status == 303 ? "Done, see /\n" : "Expected led=on or led=off\n");
+    } else if (strcmp(path, "/") == 0 || strcmp(path, "/led") == 0) {
+        status = 405;                   // right path, wrong method
+        body_len = snprintf(body, sizeof body, "Use %s for %s\n", strcmp(path, "/") == 0 ? "GET" : "POST", path);
     } else {
         status = 404;
         body_len = snprintf(body, sizeof body, "Nothing here: %s\n", path);
@@ -194,15 +243,21 @@ static int answer(slot_t *s, const char *method, const char *path, const char *v
         body_len = sizeof body - 1;     // snprintf returns the length it WANTED; it wrote less
     }
 
-    const char *reason = status == 200 ? "OK" : status == 404 ? "Not Found" : "Method Not Allowed";
-    const char *type   = status == 200 ? "text/html; charset=utf-8" : "text/plain";
+    const char *type  = status == 200 ? "text/html; charset=utf-8" : "text/plain";
+    const char *extra = "";
+    if (status == 303) {
+        extra = "Location: /\r\n";      // "go and GET / now"
+    } else if (status == 405) {
+        extra = strcmp(path, "/") == 0 ? "Allow: GET\r\n" : "Allow: POST\r\n";
+    }
     int header_len = snprintf(header, sizeof header,
         "HTTP/1.1 %d %s\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %d\r\n"
+        "%s"
         "Connection: close\r\n"
         "\r\n",
-        status, reason, type, body_len);
+        status, reason_text(status), type, body_len, extra);
 
     tcp_write(s->pcb, header, header_len, TCP_WRITE_FLAG_COPY | TCP_WRITE_FLAG_MORE);
     tcp_write(s->pcb, body, body_len, TCP_WRITE_FLAG_COPY);
@@ -223,7 +278,7 @@ void web_server_poll(void)
 
     for (int i = 0; i < WEB_SLOTS; i++) {
         slot_t *s = &slots[i];
-        char method[8], path[48], visitor[16];
+        char method[8], path[48], form[32], visitor[16];
         bool ready = false, idle = false;
         int status = 0, bytes = 0;
         uint64_t took_us = 0;
@@ -242,9 +297,13 @@ void web_server_poll(void)
                 p++;
             }
             snprintf(path, sizeof path, "%.*s", (int)strcspn(p, " \r\n"), p);
+            // The body starts after the empty line (empty for GET).
+            const char *b = strstr(s->request, "\r\n\r\n");
+            b = (b != NULL) ? b + 4 : "";
+            snprintf(form, sizeof form, "%.*s", (int)strcspn(b, "\r\n"), b);
             ipaddr_ntoa_r(&s->ip, visitor, sizeof visitor);
 
-            status = answer(s, method, path, visitor, &bytes);
+            status = answer(s, method, path, form, visitor, &bytes);
             took_us = time_us_64() - s->t_start_us;
             close_slot(s);                          // Connection: close = one request per connection
         } else if (s->state == SLOT_READING && time_us_64() - s->t_start_us > WEB_IDLE_MS * 1000ull) {
@@ -255,8 +314,10 @@ void web_server_poll(void)
         cyw43_arch_lwip_end();
 
         if (ready) {
-            printf("[web] %s %s %s -> %d (%d bytes, %.1f ms after connect)\n",
-                   visitor, method, path, status, bytes, took_us / 1000.0);
+            printf("[web] %s %s %s%s%s%s -> %d (%d bytes, %.1f ms after connect)\n",
+                   visitor, method, path,
+                   form[0] ? " [" : "", form, form[0] ? "]" : "",     // show the form data, if any
+                   status, bytes, took_us / 1000.0);
         } else if (idle) {
             printf("[web] %s sent nothing for %d s: closed\n", visitor, WEB_IDLE_MS / 1000);
         }

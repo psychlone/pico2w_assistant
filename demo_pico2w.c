@@ -14,6 +14,7 @@
 #include "tcp_server.h"
 #include "web_server.h"
 #include "led.h"
+#include "temperature.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -110,7 +111,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -150,6 +151,10 @@ static void handle_command(const char *cmd)
         ntp_sync();
     } else if (strcmp(cmd, "time") == 0) {
         ntp_print_time();
+    } else if (strcmp(cmd, "temp") == 0) {
+        uint16_t raw = temperature_read_raw();      // read once, then show it three ways
+        printf("chip temperature %.1f C (ADC %u of 4095 = %.4f V)\n",
+               temperature_raw_to_c(raw), raw, raw * 3.3f / 4096.0f);
     } else if (strncmp(cmd, "send ", 5) == 0) {
         tcp_client_send(cmd + 5);       // cmd + 5 = the text after "send "
     } else {
@@ -167,6 +172,7 @@ int main()
     }
     led_set(false);
     test_uart_init();
+    temperature_init();
     if (wifi_ok) {
         tcp_server_start();         // wait for clients on port 4242
         web_server_start();         // and for browsers on port 80
