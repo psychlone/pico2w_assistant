@@ -11,6 +11,7 @@
 #include "dns_lookup.h"
 #include "http_client.h"
 #include "ntp_client.h"
+#include "tcp_server.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -172,6 +173,7 @@ int main()
     led_set(false);
     test_uart_init();
     if (wifi_ok) {
+        tcp_server_start();         // wait for clients on port 4242
         wifi_start();               // connect at boot; wifi_poll() keeps it connected
     }
 
@@ -190,6 +192,7 @@ int main()
         dns_lookup_poll();          // nor this
         http_client_poll();
         ntp_client_poll();
+        tcp_server_poll();
 
         int c = getchar_timeout_us(0);
 
