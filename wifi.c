@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include <string.h>             // memcmp(), memcpy()
-#include <inttypes.h>           // PRId64
+#include <inttypes.h>           // PRId64, PRIu32
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "lwip/netif.h"         // netif_ip4_addr() etc.
@@ -17,6 +17,8 @@
 #define WIFI_COUNTRY        CYW43_COUNTRY_UK   // allowed channels: 1..13
 #define WIFI_CONNECT_MS     30000              // give up joining after this long
 #define WIFI_MAX_NETWORKS   20                 // rows in the scan table
+#define WIFI_RETRY_MIN_MS   1000               // first wait after a failed try
+#define WIFI_RETRY_MAX_MS   30000              // longest wait between tries
 
 // ---------------------------------------------------------------------------
 // Start-up
@@ -113,8 +115,32 @@ void wifi_scan(void)
 }
 
 // ---------------------------------------------------------------------------
-// Connect / disconnect / info
+// Connection state machine
 // ---------------------------------------------------------------------------
+typedef enum {
+    WIFI_IDLE,          // not connected, not trying
+    WIFI_CONNECTING,    // join + DHCP in progress
+    WIFI_UP,            // connected with an IP address
+    WIFI_WAIT_RETRY,    // a try failed or the link was lost; waiting before the next try
+} wifi_state_t;
+
+static wifi_state_t state = WIFI_IDLE;
+static absolute_time_t state_deadline;         // when CONNECTING gives up / WAIT_RETRY ends
+static absolute_time_t connect_started;        // for the time stamps
+static int last_status = 99;                   // last link status printed (99 = none yet)
+static uint32_t retry_ms = WIFI_RETRY_MIN_MS;  // current wait between tries (doubles each failure)
+
+static const char *state_name(wifi_state_t s)
+{
+    switch (s) {
+    case WIFI_IDLE:       return "idle";
+    case WIFI_CONNECTING: return "connecting";
+    case WIFI_UP:         return "up";
+    case WIFI_WAIT_RETRY: return "waiting to retry";
+    default:              return "?";
+    }
+}
+
 static const char *link_name(int status)
 {
     switch (status) {
@@ -140,46 +166,109 @@ static void print_ip(void)
     cyw43_arch_lwip_end();
 }
 
-void wifi_connect(void)
+static void enter_state(wifi_state_t new_state)
 {
-    printf("connecting to '%s'...\n", WIFI_SSID);           // never print the password
-    absolute_time_t t0 = get_absolute_time();
+    printf("[wifi] %s -> %s\n", state_name(state), state_name(new_state));
+    state = new_state;
+}
 
-    // Start joining and return at once; the chip and lwIP do the work in the background.
+// Start one connection attempt (non-blocking).
+static void begin_connect(void)
+{
+    enter_state(WIFI_CONNECTING);
+    printf("[wifi] connecting to '%s'\n", WIFI_SSID);       // never print the password
+    connect_started = get_absolute_time();
+    state_deadline  = make_timeout_time_ms(WIFI_CONNECT_MS);
+    last_status     = 99;
     // WPA3_WPA2 works with WPA2 routers and with WPA2/WPA3 "transition mode" routers.
     int err = cyw43_arch_wifi_connect_async(WIFI_SSID, WIFI_PASSWORD, CYW43_AUTH_WPA3_WPA2_AES_PSK);
     if (err != 0) {
-        printf("could not start (error %d)\n", err);
-        return;
-    }
-
-    // Print each status change with a time stamp.
-    absolute_time_t deadline = make_timeout_time_ms(WIFI_CONNECT_MS);
-    int last = 99;                                          // not a real status: forces the first print
-    while (!time_reached(deadline)) {
-        int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
-        if (status != last) {
-            int64_t ms = absolute_time_diff_us(t0, get_absolute_time()) / 1000;
-            printf("  %5" PRId64 " ms  status %2d: %s\n", ms, status, link_name(status));
-            last = status;
-        }
-        if (status == CYW43_LINK_UP || status < 0) {        // finished: success or a failure code
-            break;
-        }
-        sleep_ms(10);
-    }
-
-    if (last == CYW43_LINK_UP) {
-        print_ip();
-    } else if (last >= 0) {
-        printf("gave up after %d s\n", WIFI_CONNECT_MS / 1000);
+        printf("[wifi] could not start (error %d)\n", err);
     }
 }
 
-void wifi_disconnect(void)
+// A try failed or the link was lost: wait, then try again. Each failure doubles the wait.
+static void schedule_retry(void)
+{
+    enter_state(WIFI_WAIT_RETRY);
+    cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);          // clean slate for the next try
+    printf("[wifi] next try in %" PRIu32 " ms\n", retry_ms);
+    state_deadline = make_timeout_time_ms(retry_ms);
+    retry_ms *= 2;
+    if (retry_ms > WIFI_RETRY_MAX_MS) {
+        retry_ms = WIFI_RETRY_MAX_MS;
+    }
+}
+
+void wifi_poll(void)
+{
+    int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
+
+    switch (state) {
+    case WIFI_IDLE:
+        break;                                              // nothing to do
+
+    case WIFI_CONNECTING:
+        if (status != last_status) {                        // print each step with a time stamp
+            int64_t ms = absolute_time_diff_us(connect_started, get_absolute_time()) / 1000;
+            printf("[wifi] %5" PRId64 " ms  status %2d: %s\n", ms, status, link_name(status));
+            last_status = status;
+        }
+        if (status == CYW43_LINK_UP) {
+            print_ip();
+            retry_ms = WIFI_RETRY_MIN_MS;                   // success: reset the back-off
+            enter_state(WIFI_UP);
+        } else if (status < 0) {                            // NONET, BADAUTH or FAIL
+            schedule_retry();
+        } else if (time_reached(state_deadline)) {
+            printf("[wifi] no IP after %d s\n", WIFI_CONNECT_MS / 1000);
+            schedule_retry();
+        }
+        break;
+
+    case WIFI_UP:
+        if (status != CYW43_LINK_UP) {
+            printf("[wifi] link lost (status %d: %s)\n", status, link_name(status));
+            schedule_retry();
+        }
+        break;
+
+    case WIFI_WAIT_RETRY:
+        if (time_reached(state_deadline)) {
+            begin_connect();
+        }
+        break;
+    }
+}
+
+void wifi_start(void)
+{
+    retry_ms = WIFI_RETRY_MIN_MS;
+    if (state == WIFI_IDLE) {
+        begin_connect();
+    } else {
+        printf("[wifi] already %s\n", state_name(state));
+    }
+}
+
+void wifi_stop(void)
 {
     cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
-    printf("left the network\n");
+    enter_state(WIFI_IDLE);
+}
+
+void wifi_drop(void)
+{
+    // Break the link but stay in our current state, as if the router had gone away.
+    cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
+    printf("[wifi] link dropped on purpose\n");
+}
+
+void wifi_power_save(bool on)
+{
+    // CYW43_PERFORMANCE_PM is the driver's default: the radio dozes 200 ms after the last traffic.
+    int err = cyw43_wifi_pm(&cyw43_state, on ? CYW43_PERFORMANCE_PM : CYW43_NONE_PM);
+    printf("power save %s%s\n", on ? "ON" : "OFF", err ? " (failed)" : "");
 }
 
 void wifi_info(void)
@@ -187,8 +276,8 @@ void wifi_info(void)
     uint8_t mac[6];
     cyw43_wifi_get_mac(&cyw43_state, CYW43_ITF_STA, mac);
     int status = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA);
-    printf("our MAC %02x:%02x:%02x:%02x:%02x:%02x, status %d: %s\n",
-           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], status, link_name(status));
+    printf("our MAC %02x:%02x:%02x:%02x:%02x:%02x\n", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    printf("state %s, link status %d: %s\n", state_name(state), status, link_name(status));
     if (status == CYW43_LINK_UP) {
         print_ip();
     }

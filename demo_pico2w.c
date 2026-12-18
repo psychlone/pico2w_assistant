@@ -110,7 +110,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_on);
         printf("LED Changed to %s position\n",led_on ? "ON" : "OFF");
@@ -131,9 +131,15 @@ static void handle_command(const char *cmd)
     } else if (strcmp(cmd, "wifi") == 0) {
         wifi_info();
     } else if (strcmp(cmd, "connect") == 0) {
-        wifi_connect();
+        wifi_start();
     } else if (strcmp(cmd, "disconnect") == 0) {
-        wifi_disconnect();
+        wifi_stop();
+    } else if (strcmp(cmd, "drop") == 0) {
+        wifi_drop();
+    } else if (strcmp(cmd, "pm on") == 0) {
+        wifi_power_save(true);
+    } else if (strcmp(cmd, "pm off") == 0) {
+        wifi_power_save(false);
     } else {
         printf("unknown command '%s' (type help)\n", cmd);
     }
@@ -143,11 +149,15 @@ int main()
 {
     stdio_init_all();
 
-    if (!wifi_init()) {
+    bool wifi_ok = wifi_init();
+    if (!wifi_ok) {
         printf("wifi_init failed\n");
     }
     led_set(false);
     test_uart_init();
+    if (wifi_ok) {
+        wifi_start();               // connect at boot; wifi_poll() keeps it connected
+    }
 
     char line[SHELL_LINE_MAX];        // the characters typed so far
     int len = 0;                // how many are in line[]
@@ -158,6 +168,8 @@ int main()
     bool last_cr_was = false;
 
     while (true) {
+
+        wifi_poll();                // never blocks; runs every pass of the loop
 
         int c = getchar_timeout_us(0);
 

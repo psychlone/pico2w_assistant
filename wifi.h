@@ -7,10 +7,17 @@
 // Returns false if the chip could not be started.
 bool wifi_init(void);
 
+// Run the connection state machine. Call this often from the main loop; it never blocks.
+void wifi_poll(void);
+
+// Connection control
+void wifi_start(void);        // connect to the network from wifi_credentials.h and keep reconnecting
+void wifi_stop(void);         // disconnect and stop reconnecting
+void wifi_drop(void);         // break the link without stopping (to test reconnecting)
+
 // Shell commands
-void wifi_scan(void);         // list the networks in range
-void wifi_connect(void);      // join the network from wifi_credentials.h and get an IP by DHCP
-void wifi_disconnect(void);   // leave the network
-void wifi_info(void);         // MAC address, link status and IP address
+void wifi_scan(void);             // list the networks in range
+void wifi_info(void);             // MAC address, state, link status and IP address
+void wifi_power_save(bool on);    // radio power saving on (default) or off
 
 #endif
