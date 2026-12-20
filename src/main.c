@@ -117,11 +117,32 @@ static void set_baud(const char *arg)
     printf("requested %d baud, actual %" PRIu32 " baud (%+.2f%%)\n", requested, uart_baud, err);
 }
 
+// "lcd print <row> <text>": arg is everything after "lcd print ", e.g. "2 Hello".
+// The shell counts rows 1..4 like a person does; the driver counts 0..3 like C arrays do.
+static void lcd_print_command(const char *arg)
+{
+    char row_char = arg[0];                         // '1'..'4' (a character, not a number)
+    bool row_ok = row_char >= '1' && row_char <= '4';
+    bool end_ok = arg[1] == ' ' || arg[1] == '\0';  // one digit, then a space or nothing
+    if (!row_ok || !end_ok) {
+        printf("use: lcd print <row 1-4> <text>\n");
+        return;
+    }
+    int row = row_char - '1';                       // '1' - '1' = 0 ... '4' - '1' = 3
+    const char *text = (arg[1] == ' ') ? arg + 2 : "";  // no text = blank the row
+    int err = lcd_printf(row, "%s", text);
+    if (err != 0) {
+        printf("lcd print: %s\n", i2c_bus_error_text(err));
+    } else if (strlen(text) > LCD_COLS) {
+        printf("lcd print: only the first %d characters fit\n", LCD_COLS);
+    }
+}
+
 // Called once a full line has been typed. cmd is a normal C string, e.g. "led on".
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan, lcd on, lcd off, lcd blink\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan, lcd on, lcd off, lcd blink, lcd init, lcd char <c>, lcd print <row 1-4> <text>, lcd clear\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -176,6 +197,15 @@ static void handle_command(const char *cmd)
         lcd_backlight(false);
     } else if (strcmp(cmd, "lcd blink") == 0) {
         lcd_blink(10);                  // 10 toggles, one a second: watch the backlight
+    } else if (strcmp(cmd, "lcd init") == 0) {
+        lcd_init();                     // start-up again: blank screen
+    } else if (strncmp(cmd, "lcd char ", 9) == 0 && cmd[9] != '\0') {
+        int err = lcd_putc(cmd[9]);     // cmd[9] = the first character after "lcd char "
+        printf("lcd char '%c': %s\n", cmd[9], i2c_bus_error_text(err));
+    } else if (strncmp(cmd, "lcd print ", 10) == 0) {
+        lcd_print_command(cmd + 10);    // cmd + 10 = "<row> <text>"
+    } else if (strcmp(cmd, "lcd clear") == 0) {
+        lcd_clear();
     } else if (strcmp(cmd, "settings") == 0) {
         settings_print();
     } else if (strcmp(cmd, "settings reset") == 0) {
@@ -220,7 +250,7 @@ int main()
     crc8_self_test();           // the sensors' checksum must be right before we trust any reading
     i2c_bus_init(LCD_I2C, LCD_SDA_PIN, LCD_SCL_PIN, LCD_I2C_HZ);
     i2c_bus_init(SENSOR_I2C, SENSOR_SDA_PIN, SENSOR_SCL_PIN, SENSOR_I2C_HZ);
-    lcd_init();                 // backpack answers? backlight on
+    lcd_init();                 // backlight on, blank screen
     if (wifi_ok) {
         tcp_server_start();         // wait for clients on port 4242
         web_server_start();         // and for browsers on port 80
