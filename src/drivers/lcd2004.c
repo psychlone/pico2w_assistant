@@ -39,6 +39,7 @@
 #define LCD_DISPLAY_ON      0x0C    // 0000 1100: display on, cursor off, blink off
 #define LCD_FUNCTION_SET    0x28    // 0010 1000: 4-bit bus, 2 "lines" (= 4 rows on a 2004), 5x8 dots
 #define LCD_SET_ADDRESS     0x80    // 1aaa aaaa: move the cursor to display memory address aaaaaaa
+#define LCD_SET_CGRAM       0x40    // 01aa aaaa: move to character-shape memory address aaaaaa
 
 // Where each row starts in the LCD's display memory.
 // Inside, the HD44780 has 2 lines of 40 characters: line 1 at 0x00..0x27, line 2 at 0x40..0x67.
@@ -47,6 +48,51 @@
 //   row 1 = line 2, first half  (0x40)       row 3 = line 2, second half (0x40 + 20 = 0x54)
 // That's why text running off the end of row 0 carries on in row 2, not row 1.
 static const uint8_t row_start[LCD_ROWS] = { 0x00, 0x40, 0x14, 0x54 };
+
+// ---------------------------------------------------------------------------------------
+// Our own characters. Each is 8 rows of 5 dots: one byte per row, using the low 5 bits
+// (bit 4 = left dot, bit 0 = right dot). Written in binary (0b...) so you can see the shape.
+// ---------------------------------------------------------------------------------------
+static const uint8_t glyph_sub2[8] = {     // a small "2" low down, for CO2
+    0b00000,
+    0b00000,
+    0b00000,
+    0b01100,        //  ##
+    0b00010,        //    #
+    0b00100,        //   #
+    0b01000,        //  #
+    0b01110,        //  ###
+};
+static const uint8_t glyph_sup3[8] = {     // a small "3" high up, for m3
+    0b01100,        //  ##
+    0b00010,        //    #
+    0b00100,        //   #
+    0b00010,        //    #
+    0b01100,        //  ##
+    0b00000,
+    0b00000,
+    0b00000,
+};
+static const uint8_t glyph_up[8] = {       // trend: rising
+    0b00100,        //   #
+    0b01110,        //  ###
+    0b10101,        // # # #
+    0b00100,        //   #
+    0b00100,
+    0b00100,
+    0b00100,
+    0b00000,
+};
+static const uint8_t glyph_down[8] = {     // trend: falling
+    0b00100,
+    0b00100,
+    0b00100,
+    0b00100,
+    0b10101,        // # # #
+    0b01110,        //  ###
+    0b00100,        //   #
+    0b00000,
+};
 
 #define BLINK_PERIOD_MS 1000            // test blink: one toggle per second
 
@@ -141,6 +187,39 @@ static int hd44780_start(void)
     return err;
 }
 
+int lcd_create_char(int slot, const uint8_t pattern[8])
+{
+    if (!lcd_ready) {
+        return PICO_ERROR_GENERIC;
+    }
+    if (slot < 0 || slot > 7) {
+        return PICO_ERROR_INVALID_ARG;      // the HD44780 has room for 8 shapes only
+    }
+    // Each shape takes 8 bytes of character-shape memory (CGRAM): slot 0 at 0..7,
+    // slot 1 at 8..15, ... The cursor moves +1 after each byte, like when writing text.
+    int err = lcd_command(LCD_SET_CGRAM | (uint8_t)(slot * 8));
+    for (int i = 0; i < 8 && err == 0; i++) {
+        err = lcd_send(pattern[i] & 0x1F, PCF_RS);  // RS = 1: data, not a command
+    }
+    // Important: the cursor is still in CGRAM. Without this, the next "text" would
+    // overwrite the shapes instead of appearing on the screen.
+    if (err == 0) {
+        err = lcd_command(LCD_SET_ADDRESS | 0x00);
+    }
+    return err;
+}
+
+// Load our shapes into slots 0..3 (see LCD_SUB2 etc. in lcd2004.h).
+// CGRAM is lost when the LCD loses power, so this is part of every start-up.
+static int load_glyphs(void)
+{
+    int err = lcd_create_char(0, glyph_sub2);
+    if (err == 0) err = lcd_create_char(1, glyph_sup3);
+    if (err == 0) err = lcd_create_char(2, glyph_up);
+    if (err == 0) err = lcd_create_char(3, glyph_down);
+    return err;
+}
+
 int lcd_init(void)
 {
     backlight_on = true;
@@ -156,7 +235,13 @@ int lcd_init(void)
         printf("[lcd] start-up failed: %s\n", i2c_bus_error_text(err));
         return err;
     }
-    lcd_ready = true;
+    lcd_ready = true;                   // lcd_create_char() needs this
+    err = load_glyphs();
+    if (err != 0) {
+        lcd_ready = false;
+        printf("[lcd] loading characters failed: %s\n", i2c_bus_error_text(err));
+        return err;
+    }
     printf("[lcd] ready at 0x%02x (start-up took %u ms)\n",
            LCD_ADDR, (unsigned)((time_us_64() - t0) / 1000));
     return 0;

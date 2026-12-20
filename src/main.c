@@ -138,11 +138,20 @@ static void lcd_print_command(const char *arg)
     }
 }
 
+// "lcd symbols": every special character, in the kind of text the monitor will show.
+static void lcd_symbols_demo(void)
+{
+    lcd_printf(0, "CO" LCD_SUB2 "  21.4" LCD_DEGREE "C  " LCD_MICRO "g/m" LCD_SUP3);
+    lcd_printf(1, "CO" LCD_SUB2 " %d ppm " LCD_UP, 415);
+    lcd_printf(2, "PM2.5 %d " LCD_MICRO "g/m" LCD_SUP3 " " LCD_DOWN, 12);
+    lcd_printf(3, "rising " LCD_UP "  falling " LCD_DOWN);
+}
+
 // Called once a full line has been typed. cmd is a normal C string, e.g. "led on".
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan, lcd on, lcd off, lcd blink, lcd init, lcd char <c>, lcd print <row 1-4> <text>, lcd clear\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan, lcd on, lcd off, lcd blink, lcd init, lcd char <c>, lcd print <row 1-4> <text>, lcd clear, lcd symbols\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -206,6 +215,8 @@ static void handle_command(const char *cmd)
         lcd_print_command(cmd + 10);    // cmd + 10 = "<row> <text>"
     } else if (strcmp(cmd, "lcd clear") == 0) {
         lcd_clear();
+    } else if (strcmp(cmd, "lcd symbols") == 0) {
+        lcd_symbols_demo();
     } else if (strcmp(cmd, "settings") == 0) {
         settings_print();
     } else if (strcmp(cmd, "settings reset") == 0) {
