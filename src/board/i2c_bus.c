@@ -75,6 +75,12 @@ int i2c_bus_read(i2c_inst_t *i2c, uint8_t addr, uint8_t *data, size_t len)
     return result(i2c, rc, len);
 }
 
+bool i2c_bus_probe(i2c_inst_t *i2c, uint8_t addr)
+{
+    uint8_t dummy;                      // the byte itself doesn't matter, only the ACK
+    return i2c_bus_read(i2c, addr, &dummy, 1) == 0;
+}
+
 int i2c_bus_write_reg(i2c_inst_t *i2c, uint8_t addr, uint8_t reg, const uint8_t *data, size_t len)
 {
     if (len > REG_WRITE_MAX) {

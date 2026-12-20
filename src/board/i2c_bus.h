@@ -1,6 +1,7 @@
 #ifndef I2C_BUS_H
 #define I2C_BUS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "hardware/i2c.h"
@@ -16,6 +17,9 @@ unsigned i2c_bus_init(i2c_inst_t *i2c, unsigned sda_pin, unsigned scl_pin, unsig
 
 // Ask every address 0x08..0x77 "are you there?" and print who answered. Returns how many.
 int i2c_bus_scan(i2c_inst_t *i2c);
+
+// Is there a device at this address? (a 1-byte read that only that device answers)
+bool i2c_bus_probe(i2c_inst_t *i2c, uint8_t addr);
 
 // Raw transfers: send len bytes / receive len bytes.
 int i2c_bus_write(i2c_inst_t *i2c, uint8_t addr, const uint8_t *data, size_t len);

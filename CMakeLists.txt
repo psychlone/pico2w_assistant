@@ -67,6 +67,9 @@ add_executable(demo_pico2w
 
         # drivers: the modules wired to the Pico (display and sensors)
         src/drivers/lcd2004.c
+
+        # app: the monitor itself, built on the drivers
+        src/app/ui_lcd.c
         )
 
 # Firmware update over WiFi (A/B slots, see config/partitions.json):
@@ -102,6 +105,7 @@ target_include_directories(demo_pico2w PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/src/wifi
         ${CMAKE_CURRENT_LIST_DIR}/src/net
         ${CMAKE_CURRENT_LIST_DIR}/src/drivers
+        ${CMAKE_CURRENT_LIST_DIR}/src/app
 )
 
 # Add any user requested libraries
