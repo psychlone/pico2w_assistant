@@ -24,6 +24,7 @@
 #include "board_pins.h"         // every pin and address (the UART test port is there too)
 #include "i2c_bus.h"
 #include "crc8.h"
+#include "lcd2004.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -120,7 +121,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan, lcd on, lcd off, lcd blink\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -169,6 +170,12 @@ static void handle_command(const char *cmd)
     } else if (strcmp(cmd, "i2c scan") == 0) {
         i2c_bus_scan(LCD_I2C);          // the LCD's bus
         i2c_bus_scan(SENSOR_I2C);       // the sensors' bus
+    } else if (strcmp(cmd, "lcd on") == 0) {
+        lcd_backlight(true);
+    } else if (strcmp(cmd, "lcd off") == 0) {
+        lcd_backlight(false);
+    } else if (strcmp(cmd, "lcd blink") == 0) {
+        lcd_blink(10);                  // 10 toggles, one a second: watch the backlight
     } else if (strcmp(cmd, "settings") == 0) {
         settings_print();
     } else if (strcmp(cmd, "settings reset") == 0) {
@@ -213,6 +220,7 @@ int main()
     crc8_self_test();           // the sensors' checksum must be right before we trust any reading
     i2c_bus_init(LCD_I2C, LCD_SDA_PIN, LCD_SCL_PIN, LCD_I2C_HZ);
     i2c_bus_init(SENSOR_I2C, SENSOR_SDA_PIN, SENSOR_SCL_PIN, SENSOR_I2C_HZ);
+    lcd_init();                 // backpack answers? backlight on
     if (wifi_ok) {
         tcp_server_start();         // wait for clients on port 4242
         web_server_start();         // and for browsers on port 80
@@ -244,6 +252,7 @@ int main()
         dhcp_server_poll();
         dns_server_poll();
         ota_poll();
+        lcd_poll();
 
         int c = getchar_timeout_us(0);
 
