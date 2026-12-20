@@ -50,7 +50,17 @@ add_executable(demo_pico2w
         dhcp_server.c
         dns_server.c
         settings.c
+        supervisor.c
+        bootsel.c
+        crc32.c
+        ota.c
         )
+
+# Firmware update over WiFi (A/B slots, see partitions.json):
+# TBYB = "try before you buy": a new firmware only stays if it confirms itself (ota.c).
+target_compile_definitions(demo_pico2w PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
+# Add a SHA-256 hash: the boot ROM refuses to start an incomplete or damaged image.
+pico_hash_binary(demo_pico2w)
 
 pico_set_program_name(demo_pico2w "demo_pico2w")
 pico_set_program_version(demo_pico2w "0.1")
@@ -64,7 +74,10 @@ target_link_libraries(demo_pico2w
         pico_stdlib
         hardware_adc                                 # ADC: the on-chip temperature sensor
         hardware_flash                               # erase/program the flash chip
-        pico_flash)                                  # flash_safe_execute(): write flash safely
+        pico_flash                                   # flash_safe_execute(): write flash safely
+        hardware_watchdog                            # restart the Pico if the main loop stops
+        boot_uf2_headers                             # family IDs for the firmware slots (ota.c)
+        boot_picoboot_headers)                       # restart types (ota.c)
 
 # Add the standard include files to the build
 target_include_directories(demo_pico2w PRIVATE

@@ -10,6 +10,7 @@
 #include "led.h"
 #include "temperature.h"
 #include "settings.h"
+#include "supervisor.h"
 #include "wifi.h"
 
 #define WEB_PORT        80          // the standard HTTP port: browsers use it when no port is given
@@ -199,6 +200,7 @@ static const char PAGE_HTML[] =
     "<p>Chip temperature: <span id='temp'>?</span> &deg;C</p>\n"
     "<p>WiFi signal: <span id='rssi'>?</span> dBm</p>\n"
     "<p>Pages served: <span id='pages'>?</span></p>\n"
+    "<p>Last restart: <span id='reset'>?</span></p>\n"
     "<p>You are: <span id='you'>?</span></p>\n"
     "<p id='state'>connecting...</p>\n"
     "<h2>Home WiFi</h2>\n"
@@ -216,6 +218,7 @@ static const char PAGE_HTML[] =
     "  el('temp').textContent = s.temp_c.toFixed(1);\n"
     "  el('rssi').textContent = s.rssi;\n"
     "  el('pages').textContent = s.pages;\n"
+    "  el('reset').textContent = s.reset + ' (restart ' + s.boots + ' since power-on, longest loop ' + s.max_loop_ms + ' ms)';\n"
     "  el('you').textContent = s.you;\n"
     "  el('ssid').textContent = s.wifi_ssid || '(none)';\n"
     "  el('sta').textContent = s.wifi_up ? 'connected' : 'not connected';\n"
@@ -253,9 +256,12 @@ static int build_status(char *out, size_t size, const char *visitor)
     // The SSID can be printed inside "..." safely: saving one with " or \ in it is refused.
     return snprintf(out, size,
         "{\"led\":%s,\"temp_c\":%.1f,\"uptime_s\":%lu,\"rssi\":%ld,\"pages\":%d,\"you\":\"%s\","
-        "\"wifi_ssid\":\"%s\",\"wifi_up\":%s}\n",
+        "\"wifi_ssid\":\"%s\",\"wifi_up\":%s,"
+        "\"reset\":\"%s\",\"boots\":%lu,\"max_loop_ms\":%lu}\n",
         led_get() ? "true" : "false", (double)temperature_read_c(), (unsigned long)up_s,
-        (long)rssi, page_count, visitor, settings_get()->wifi_ssid, wifi_is_up() ? "true" : "false");
+        (long)rssi, page_count, visitor, settings_get()->wifi_ssid, wifi_is_up() ? "true" : "false",
+        supervisor_reset_reason(), (unsigned long)supervisor_boot_count(),
+        (unsigned long)supervisor_max_loop_ms());
 }
 
 // True if this connection came in on the Pico's own network (not the home network).
@@ -362,7 +368,7 @@ static const char *reason_text(int status)
 static int answer(slot_t *s, const char *method, const char *path, const char *form,
                   const char *visitor, const char *redirect_to, int *bytes)
 {
-    static char text[256];          // short answers that change: JSON or an error message
+    static char text[384];          // short answers that change: JSON or an error message
     char header[200];
     char location[48];
     const char *body = text;        // what to send: 'text', or the page in flash

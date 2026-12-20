@@ -6,6 +6,7 @@
 #include "hardware/flash.h"     // flash_range_erase(), flash_range_program()
 
 #include "settings.h"
+#include "crc32.h"
 
 // Compiled-in defaults, used until something is saved. The file is optional.
 #if __has_include("wifi_credentials.h")
@@ -16,8 +17,8 @@
 #define WIFI_PASSWORD   ""
 #endif
 
-// The last 4 KB sector of the flash chip holds the settings, far away from the program
-// (which starts at the beginning of flash).
+// The last 4 KB sector of the flash chip holds the settings, outside both firmware slots
+// (see partitions.json), so a firmware update never touches them.
 #define SETTINGS_OFFSET     (PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE)
 #define SETTINGS_MAGIC      0x50494353u     // "PICS": this sector holds our settings
 #define SETTINGS_VERSION    1               // bump when settings_t changes shape
@@ -35,24 +36,12 @@ _Static_assert(sizeof(record_t) <= FLASH_PAGE_SIZE, "settings must fit in one fl
 static settings_t current;
 static const char *source = "defaults";     // for settings_print()
 
-// CRC-32 (the one used by zip, Ethernet, PNG), one bit at a time.
-static uint32_t crc32(const void *data, size_t len)
-{
-    const uint8_t *p = data;
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; i++) {
-        crc ^= p[i];
-        for (int bit = 0; bit < 8; bit++) {
-            crc = (crc & 1) ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
-        }
-    }
-    return ~crc;
-}
-
 // The flash is mapped into the address space (XIP), so reading it is just a pointer.
+// With A/B firmware slots, XIP_BASE shows the running slot, not the start of the chip,
+// so read through the "no translate" window, which always shows the whole chip as it is.
 static const record_t *stored(void)
 {
-    return (const record_t *)(XIP_BASE + SETTINGS_OFFSET);
+    return (const record_t *)(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE + SETTINGS_OFFSET);
 }
 
 static bool record_ok(const record_t *r)

@@ -14,4 +14,8 @@
 #define AP_SSID        "PicoW-AP"
 #define AP_PASSWORD    "choose-a-password"
 
+// Key for firmware updates over WiFi (ota_send.py reads it from this file).
+// Without it, the Pico refuses all updates.
+#define OTA_KEY        "choose-a-long-random-key"
+
 #endif

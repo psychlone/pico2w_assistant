@@ -19,6 +19,8 @@
 #include "dhcp_server.h"
 #include "dns_server.h"
 #include "settings.h"
+#include "supervisor.h"
+#include "ota.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
 
@@ -117,7 +119,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -157,6 +159,12 @@ static void handle_command(const char *cmd)
         ntp_sync();
     } else if (strcmp(cmd, "time") == 0) {
         ntp_print_time();
+    } else if (strcmp(cmd, "health") == 0) {
+        supervisor_print();
+    } else if (strcmp(cmd, "hang") == 0) {
+        supervisor_hang();
+    } else if (strcmp(cmd, "ota") == 0) {
+        ota_print();
     } else if (strcmp(cmd, "settings") == 0) {
         settings_print();
     } else if (strcmp(cmd, "settings reset") == 0) {
@@ -187,6 +195,7 @@ static void handle_command(const char *cmd)
 
 int main()
 {
+    supervisor_init();          // watchdog on, and remember why we (re)started
     stdio_init_all();
 
     settings_init();            // saved home network (or the defaults)
@@ -200,6 +209,7 @@ int main()
     if (wifi_ok) {
         tcp_server_start();         // wait for clients on port 4242
         web_server_start();         // and for browsers on port 80
+        ota_start();                // and for new firmware on port 4243
         wifi_start();               // connect at boot; wifi_poll() keeps it connected
 #if AP_AT_BOOT
         ap_start();                 // and open our own network next to it
@@ -216,6 +226,7 @@ int main()
 
     while (true) {
 
+        supervisor_poll();          // feed the watchdog: if this stops, the Pico restarts
         wifi_poll();                // never blocks; runs every pass of the loop
         tcp_client_poll();          // never blocks either
         dns_lookup_poll();          // nor this
@@ -225,6 +236,7 @@ int main()
         web_server_poll();
         dhcp_server_poll();
         dns_server_poll();
+        ota_poll();
 
         int c = getchar_timeout_us(0);
 
