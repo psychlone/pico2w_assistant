@@ -9,7 +9,7 @@
 #include "wifi_credentials.h"
 
 #if !defined(AP_SSID) || !defined(AP_PASSWORD)
-#error "Add AP_SSID and AP_PASSWORD to wifi_credentials.h (see wifi_credentials.example.h)"
+#error "Add AP_SSID and AP_PASSWORD to config/wifi_credentials.h (see config/wifi_credentials.example.h)"
 #endif
 
 static bool ap_on = false;

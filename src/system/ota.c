@@ -205,7 +205,7 @@ static void start_update(void)
     char *key = strtok_r(NULL, " \r", &rest);
 
 #ifndef OTA_KEY
-    finish("error: no OTA_KEY in wifi_credentials.h, updates are off\n");
+    finish("error: no OTA_KEY in config/wifi_credentials.h, updates are off\n");
     return;
 #else
     if (word == NULL || strcmp(word, "OTA") != 0 || size_text == NULL || crc_text == NULL || key == NULL) {

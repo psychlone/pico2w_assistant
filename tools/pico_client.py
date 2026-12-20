@@ -1,8 +1,8 @@
 """A tiny TCP client for testing the Pico's TCP server.
 
-    python pico_client.py                     # connect to PicoW:4242, type lines, empty line quits
-    python pico_client.py 192.168.0.196       # by IP address
-    python pico_client.py PicoW hello bye     # send each word as a line, print replies, quit
+    python tools/pico_client.py                     # connect to PicoW:4242, type lines, empty line quits
+    python tools/pico_client.py 192.168.0.196       # by IP address
+    python tools/pico_client.py PicoW hello bye     # send each word as a line, print replies, quit
 
 Every line sent gets one line back from the Pico.
 """

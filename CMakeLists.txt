@@ -36,27 +36,37 @@ pico_sdk_init()
 # Add executable. Default name is the project name, version 0.1
 
 add_executable(demo_pico2w
-        demo_pico2w.c
-        wifi.c
-        tcp_client.c
-        dns_lookup.c
-        http_client.c
-        ntp_client.c
-        tcp_server.c
-        web_server.c
-        led.c
-        temperature.c
-        access_point.c
-        dhcp_server.c
-        dns_server.c
-        settings.c
-        supervisor.c
-        bootsel.c
-        crc32.c
-        ota.c
+        src/main.c                  # start-up, main loop, serial shell
+
+        # board: the parts on the Pico 2 W itself
+        src/board/led.c
+        src/board/temperature.c
+        src/board/bootsel.c
+        src/board/i2c_bus.c
+
+        # system: keeping the device running and up to date
+        src/system/settings.c
+        src/system/supervisor.c
+        src/system/ota.c
+        src/system/crc32.c
+        src/system/crc8.c
+
+        # wifi: joining networks and running our own
+        src/wifi/wifi.c
+        src/wifi/access_point.c
+        src/wifi/dhcp_server.c
+        src/wifi/dns_server.c
+
+        # net: talking to other computers
+        src/net/tcp_client.c
+        src/net/tcp_server.c
+        src/net/dns_lookup.c
+        src/net/http_client.c
+        src/net/ntp_client.c
+        src/net/web_server.c
         )
 
-# Firmware update over WiFi (A/B slots, see partitions.json):
+# Firmware update over WiFi (A/B slots, see config/partitions.json):
 # TBYB = "try before you buy": a new firmware only stays if it confirms itself (ota.c).
 target_compile_definitions(demo_pico2w PRIVATE PICO_CRT0_IMAGE_TYPE_TBYB=1)
 # Add a SHA-256 hash: the boot ROM refuses to start an incomplete or damaged image.
@@ -73,6 +83,7 @@ pico_enable_stdio_usb(demo_pico2w 1)
 target_link_libraries(demo_pico2w
         pico_stdlib
         hardware_adc                                 # ADC: the on-chip temperature sensor
+        hardware_i2c                                 # I2C: the LCD and the sensors
         hardware_flash                               # erase/program the flash chip
         pico_flash                                   # flash_safe_execute(): write flash safely
         hardware_watchdog                            # restart the Pico if the main loop stops
@@ -80,8 +91,13 @@ target_link_libraries(demo_pico2w
         boot_picoboot_headers)                       # restart types (ota.c)
 
 # Add the standard include files to the build
+# Folders searched for #include "...": a header can be included by its name alone.
 target_include_directories(demo_pico2w PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}
+        ${CMAKE_CURRENT_LIST_DIR}/config        # lwipopts.h, wifi_credentials.h
+        ${CMAKE_CURRENT_LIST_DIR}/src/board
+        ${CMAKE_CURRENT_LIST_DIR}/src/system
+        ${CMAKE_CURRENT_LIST_DIR}/src/wifi
+        ${CMAKE_CURRENT_LIST_DIR}/src/net
 )
 
 # Add any user requested libraries

@@ -18,7 +18,7 @@
 #endif
 
 // The last 4 KB sector of the flash chip holds the settings, outside both firmware slots
-// (see partitions.json), so a firmware update never touches them.
+// (see config/partitions.json), so a firmware update never touches them.
 #define SETTINGS_OFFSET     (PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE)
 #define SETTINGS_MAGIC      0x50494353u     // "PICS": this sector holds our settings
 #define SETTINGS_VERSION    1               // bump when settings_t changes shape

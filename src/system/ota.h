@@ -2,7 +2,7 @@
 #define OTA_H
 
 // Firmware update over WiFi.
-// The PC (ota_send.py) connects to TCP port 4243, sends one header line
+// The PC (tools/ota_send.py) connects to TCP port 4243, sends one header line
 //     OTA <size> <crc32 in hex> <key>\n
 // and then the raw firmware (build/demo_pico2w.bin). The Pico writes it into the firmware
 // slot that is NOT running, checks it, and restarts into it. The new firmware is on trial

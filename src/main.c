@@ -21,14 +21,11 @@
 #include "settings.h"
 #include "supervisor.h"
 #include "ota.h"
+#include "board_pins.h"         // every pin and address (the UART test port is there too)
+#include "i2c_bus.h"
+#include "crc8.h"
 
 #define SHELL_LINE_MAX 41  //  longest command we accept,40 characters + terminating '\0'
-
-// Hardware UART test port
-#define TEST_UART    uart1      // uart0 is reserved for stdio-over-UART later
-#define TEST_TX_PIN  4          // GP4 = UART1 TX
-#define TEST_RX_PIN  5          // GP5 = UART1 RX
-#define TEST_BAUD    115200
 
 #define AP_AT_BOOT   1          // 1 = start the Pico's own network at power-up (for use without a router)
 
@@ -37,12 +34,12 @@ static uint32_t uart_baud = TEST_BAUD;  // the baud the UART is ACTUALLY running
 static void test_uart_init(void)
 {
     uart_baud = uart_init(TEST_UART, TEST_BAUD);        // 8N1 by default; returns actual baud
-    gpio_set_function(TEST_TX_PIN, GPIO_FUNC_UART);     // hand GP4 to the UART
-    gpio_set_function(TEST_RX_PIN, GPIO_FUNC_UART);     // hand GP5 to the UART
+    gpio_set_function(TEST_TX_PIN, GPIO_FUNC_UART);     // hand the TX pin to the UART
+    gpio_set_function(TEST_RX_PIN, GPIO_FUNC_UART);     // hand the RX pin to the UART
     gpio_pull_up(TEST_RX_PIN);                          // idle UART line is HIGH; stops a floating/pulled-down
                                                         // RX from looking like a "break" when no wire is connected
 
-    // Internal loopback starts OFF: bytes leave on GP4 and come back on GP5 through a jumper wire.
+    // Internal loopback starts OFF: bytes leave on TX and come back on RX through a jumper wire.
     // "loop on" switches the inside-the-chip shortcut back on.
 }
 
@@ -54,7 +51,11 @@ static void loopback_set(bool on)
     } else {
         hw_clear_bits(&uart_get_hw(TEST_UART)->cr, UART_UARTCR_LBE_BITS);   // bit = 0
     }
-    printf("internal loopback %s\n", on ? "ON (no wire needed)" : "OFF (needs wire GP4 -> GP5)");
+    if (on) {
+        printf("internal loopback ON (no wire needed)\n");
+    } else {
+        printf("internal loopback OFF (needs a wire GP%d -> GP%d)\n", TEST_TX_PIN, TEST_RX_PIN);
+    }
 }
 
 // Send text out of the UART, read it back, and time the round trip.
@@ -119,7 +120,7 @@ static void set_baud(const char *arg)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -165,6 +166,9 @@ static void handle_command(const char *cmd)
         supervisor_hang();
     } else if (strcmp(cmd, "ota") == 0) {
         ota_print();
+    } else if (strcmp(cmd, "i2c scan") == 0) {
+        i2c_bus_scan(LCD_I2C);          // the LCD's bus
+        i2c_bus_scan(SENSOR_I2C);       // the sensors' bus
     } else if (strcmp(cmd, "settings") == 0) {
         settings_print();
     } else if (strcmp(cmd, "settings reset") == 0) {
@@ -206,6 +210,9 @@ int main()
     led_set(false);
     test_uart_init();
     temperature_init();
+    crc8_self_test();           // the sensors' checksum must be right before we trust any reading
+    i2c_bus_init(LCD_I2C, LCD_SDA_PIN, LCD_SCL_PIN, LCD_I2C_HZ);
+    i2c_bus_init(SENSOR_I2C, SENSOR_SDA_PIN, SENSOR_SCL_PIN, SENSOR_I2C_HZ);
     if (wifi_ok) {
         tcp_server_start();         // wait for clients on port 4242
         web_server_start();         // and for browsers on port 80

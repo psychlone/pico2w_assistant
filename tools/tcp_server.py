@@ -1,7 +1,7 @@
 """A tiny TCP server for testing the Pico's TCP client.
 
-    python tcp_server.py          # listen on port 5000
-    python tcp_server.py 6000     # another port
+    python tools/tcp_server.py          # listen on port 5000
+    python tools/tcp_server.py 6000     # another port
 
 For every connection: read one line, print it, send one line back, close.
 """

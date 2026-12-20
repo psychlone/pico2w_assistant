@@ -1,9 +1,9 @@
 """Send new firmware to the Pico over WiFi.
 
-    python ota_send.py [pico address] [firmware .bin]
+    python tools/ota_send.py [pico address] [firmware .bin]
 
 Defaults: address PicoW, firmware build/demo_pico2w.bin.
-The key comes from wifi_credentials.h (OTA_KEY), the same file the firmware is built with.
+The key comes from config/wifi_credentials.h (OTA_KEY), the same file the firmware is built with.
 """
 import re
 import socket
@@ -13,12 +13,12 @@ import zlib
 from pathlib import Path
 
 PORT = 4243
-HERE = Path(__file__).parent
+PROJECT = Path(__file__).parent.parent     # this file is in <project>/tools
 
 host = sys.argv[1] if len(sys.argv) > 1 else "PicoW"
-image = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE / "build" / "demo_pico2w.bin"
+image = Path(sys.argv[2]) if len(sys.argv) > 2 else PROJECT / "build" / "demo_pico2w.bin"
 
-match = re.search(r'#define\s+OTA_KEY\s+"([^"]+)"', (HERE / "wifi_credentials.h").read_text())
+match = re.search(r'#define\s+OTA_KEY\s+"([^"]+)"', (PROJECT / "config" / "wifi_credentials.h").read_text())
 if not match:
     sys.exit("no OTA_KEY in wifi_credentials.h")
 key = match.group(1)
