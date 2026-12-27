@@ -22,7 +22,7 @@
 #define SENSOR_I2C          i2c0
 #define SENSOR_SDA_PIN      12          // Pico physical pin 16
 #define SENSOR_SCL_PIN      13          // Pico physical pin 17
-#define SENSOR_I2C_HZ       50000       // measured: this SCD40 module drops command bytes at 100 kHz
+#define SENSOR_I2C_HZ       50000     // measured: this SCD40 module drops command bytes at 100 kHz
 #define SCD40_ADDR          0x62        // CO2 + temperature + humidity
 #define ENS160_ADDR         0x53        // air quality index, TVOC, eCO2 (0x52 if ADD is tied to GND)
 #define AHT21_ADDR          0x38        // temperature + humidity

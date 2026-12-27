@@ -163,6 +163,7 @@ const char *i2c_bus_error_text(int err)
     case PICO_ERROR_TIMEOUT:    return "timeout (bus stuck)";
     case PICO_ERROR_INVALID_ARG:return "bad argument";
     case PICO_ERROR_IO:         return "data damaged (CRC mismatch)";
+    case PICO_ERROR_NOT_PERMITTED: return "not allowed now (device busy, e.g. measuring)";
     default:                    return "error";
     }
 }

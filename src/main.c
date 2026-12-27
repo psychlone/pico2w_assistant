@@ -153,7 +153,7 @@ static void lcd_symbols_demo(void)
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan, lcd on, lcd off, lcd blink, lcd init, lcd char <c>, lcd print <row 1-4> <text>, lcd clear, lcd symbols, ui splash, ui redraw, ui count on, ui count off, scd init, scd serial, scd test\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan, lcd on, lcd off, lcd blink, lcd init, lcd char <c>, lcd print <row 1-4> <text>, lcd clear, lcd symbols, ui splash, ui redraw, ui count on, ui count off, scd init, scd serial, scd test, scd start, scd stop, scd print on, scd print off\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -239,6 +239,14 @@ static void handle_command(const char *cmd)
         }
     } else if (strcmp(cmd, "scd test") == 0) {
         scd4x_stress_test(100);         // about 1.5 s; the watchdog allows 5 s
+    } else if (strcmp(cmd, "scd start") == 0) {
+        scd4x_start();
+    } else if (strcmp(cmd, "scd stop") == 0) {
+        scd4x_stop();
+    } else if (strcmp(cmd, "scd print on") == 0) {
+        scd4x_print_readings(true);
+    } else if (strcmp(cmd, "scd print off") == 0) {
+        scd4x_print_readings(false);
     } else if (strcmp(cmd, "settings") == 0) {
         settings_print();
     } else if (strcmp(cmd, "settings reset") == 0) {
@@ -286,7 +294,7 @@ int main()
     // transfers (see scd4x.c), which the I2C controller can't send.
     i2c_bus_init_soft(SENSOR_I2C, SENSOR_SDA_PIN, SENSOR_SCL_PIN, SENSOR_I2C_HZ);
     lcd_init();                 // backlight on, blank screen
-    scd4x_init();               // CO2 sensor: stop old measurement, read serial number (500 ms)
+    scd4x_init();               // CO2 sensor: stop old measurement; scd4x_poll() does the rest
     ui_init();                  // empty shadow screen
     ui_splash();                // name + which sensors answered (sent by ui_poll)
     if (wifi_ok) {
@@ -321,6 +329,7 @@ int main()
         dns_server_poll();
         ota_poll();
         lcd_poll();
+        scd4x_poll();               // CO2 sensor: a few ms at most, once a second
         ui_poll();                  // sends only the characters that changed
 
         int c = getchar_timeout_us(0);
