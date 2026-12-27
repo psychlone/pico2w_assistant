@@ -9,9 +9,13 @@
 // Command numbers, from the SCD4x datasheet. Each is 16 bits, sent high byte first.
 #define CMD_STOP_PERIODIC       0x3F86  // stop measuring; the sensor then needs 500 ms
 #define CMD_GET_SERIAL          0x3682  // answer: 3 words; ready after 1 ms
+#define CMD_GET_TEMP_OFFSET     0x2318  // answer: 1 word; ready after 1 ms
+#define CMD_SET_TEMP_OFFSET     0x241D  // + 1 argument word; done after 1 ms (kept in RAM only)
 
 #define STOP_WAIT_MS            500
 #define SERIAL_WAIT_MS          1
+#define OFFSET_WAIT_MS          1
+#define SLEEP_GAP_MS            60      // longer than the ~50 ms after which the sensor sleeps
 #define WAKE_TRIES              10      // measured: it answers from about the 4th try
 #define WAKE_SETTLE_MS          2       // measured: a command 1 ms after waking works, 0.5 ms doesn't
 
@@ -48,6 +52,27 @@ static int send_command(uint16_t cmd)
         (uint8_t)(cmd & 0xFF),          // low byte: keep only the bottom 8 bits
     };
     return i2c_bus_write(SENSOR_I2C, SCD40_ADDR, bytes, 2);
+}
+
+// Send a command that carries one 16-bit value (an "argument"). The value travels like an
+// answer word, just in the other direction: high byte, low byte, then the CRC of those two.
+// The sensor checks that CRC and ignores the command if it doesn't match.
+//   bytes on the bus: [cmd high][cmd low][arg high][arg low][CRC of arg]
+static int send_command_arg(uint16_t cmd, uint16_t arg)
+{
+    int err = wake();
+    if (err != 0) {
+        return err;
+    }
+    uint8_t bytes[5] = {
+        (uint8_t)(cmd >> 8),
+        (uint8_t)(cmd & 0xFF),
+        (uint8_t)(arg >> 8),
+        (uint8_t)(arg & 0xFF),
+        0,                              // the CRC, filled in on the next line
+    };
+    bytes[4] = crc8(&bytes[2], 2);      // CRC of the 2 argument bytes only, not the command
+    return i2c_bus_write(SENSOR_I2C, SCD40_ADDR, bytes, 5);
 }
 
 // Read n words. On the bus each word is 3 bytes: [high byte][low byte][CRC of those two].
@@ -93,6 +118,76 @@ int scd4x_read_serial(uint64_t *serial)
     // otherwise lose the bits.
     *serial = ((uint64_t)w[0] << 32) | ((uint64_t)w[1] << 16) | w[2];
     return 0;
+}
+
+// The raw temperature offset word, exactly as the sensor stores it (no unit conversion yet).
+static int get_offset_word(uint16_t *word)
+{
+    int err = send_command(CMD_GET_TEMP_OFFSET);
+    if (err != 0) {
+        return err;
+    }
+    sleep_ms(OFFSET_WAIT_MS);
+    return read_words(word, 1);
+}
+
+int scd4x_stress_test(int count)
+{
+    // One tally per kind of result. The array index is the kind:
+    // 0 = ok, 1 = no answer, 2 = timeout, 3 = CRC error, 4 = other error, 5 = wrong number.
+    int tally[6] = {0};
+    uint64_t first = 0;
+    bool have_first = false;
+
+    for (int i = 0; i < count; i++) {
+        // Every 10th read starts after a pause long enough for the sensor to fall asleep,
+        // so the wake-up path is tested too, not only back-to-back reads.
+        if (i % 10 == 9) {
+            sleep_ms(SLEEP_GAP_MS);
+        }
+        uint64_t serial;
+        int err = scd4x_read_serial(&serial);
+        if (err == 0) {
+            if (!have_first) {
+                first = serial;         // every later read must give this same number
+                have_first = true;
+            }
+            tally[serial == first ? 0 : 5]++;
+        } else if (err == PICO_ERROR_GENERIC) {
+            tally[1]++;
+        } else if (err == PICO_ERROR_TIMEOUT) {
+            tally[2]++;
+        } else if (err == PICO_ERROR_IO) {
+            tally[3]++;
+        } else {
+            tally[4]++;
+        }
+    }
+    printf("[scd40] %d serial reads: %d ok, %d no answer, %d timeout, %d CRC error, "
+           "%d other error, %d different number\n",
+           count, tally[0], tally[1], tally[2], tally[3], tally[4], tally[5]);
+
+    // The argument path: read the temperature offset, write the same value back, read it
+    // again. Nothing changes, but the write only works if its CRC byte was right.
+    uint16_t before = 0, after = 0;
+    int err = get_offset_word(&before);
+    if (err == 0) {
+        err = send_command_arg(CMD_SET_TEMP_OFFSET, before);
+    }
+    if (err == 0) {
+        sleep_ms(OFFSET_WAIT_MS);
+        err = get_offset_word(&after);
+    }
+    if (err != 0) {
+        printf("[scd40] offset write-back failed: %s\n", i2c_bus_error_text(err));
+    } else {
+        printf("[scd40] offset write-back: read 0x%04x, wrote 0x%04x, read 0x%04x -> %s\n",
+               before, before, after, before == after ? "same" : "CHANGED");
+    }
+
+    bool pass = (tally[0] == count) && err == 0 && before == after;
+    printf("[scd40] stress test %s\n", pass ? "PASS" : "FAIL");
+    return pass ? 0 : PICO_ERROR_GENERIC;
 }
 
 int scd4x_init(void)
