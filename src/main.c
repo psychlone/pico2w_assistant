@@ -149,11 +149,54 @@ static void lcd_symbols_demo(void)
     lcd_printf(3, "rising " LCD_UP "  falling " LCD_DOWN);
 }
 
+// "scd settings": print the CO2 sensor's settings as it holds them right now.
+static void scd_settings_print(void)
+{
+    scd4x_settings_t s;
+    int err = scd4x_get_settings(&s);
+    if (err != 0) {
+        printf("scd settings: %s\n", i2c_bus_error_text(err));
+        return;
+    }
+    printf("scd40 temperature offset %.2f C, altitude %u m, self-calibration %s\n",
+           s.temp_offset_c, s.altitude_m, s.asc_on ? "on" : "off");
+}
+
+// "scd offset 4.5": strtof() reads a number from the text. end is set to the first character
+// it didn't use: if that is the start (nothing read) or not the end of the text ('\0'),
+// the input wasn't a plain number ("abc", "4.5x"). atof() couldn't tell "0" from "abc".
+static void scd_offset_command(const char *arg)
+{
+    char *end;
+    float c = strtof(arg, &end);
+    if (end == arg || *end != '\0') {
+        printf("scd offset: give degrees C, e.g. scd offset 4.0\n");
+        return;
+    }
+    int err = scd4x_set_temp_offset(c);
+    printf("scd offset %.2f C: %s\n", c,
+           err == 0 ? "set (scd save keeps it after a power cut)" : i2c_bus_error_text(err));
+}
+
+// "scd altitude 90": the same check, with strtol() for a whole number (base 10).
+static void scd_altitude_command(const char *arg)
+{
+    char *end;
+    long m = strtol(arg, &end, 10);
+    if (end == arg || *end != '\0' || m < 0) {
+        printf("scd altitude: give metres, e.g. scd altitude 90\n");
+        return;
+    }
+    int err = scd4x_set_altitude((unsigned)m);
+    printf("scd altitude %ld m: %s\n", m,
+           err == 0 ? "set (scd save keeps it after a power cut)" : i2c_bus_error_text(err));
+}
+
 // Called once a full line has been typed. cmd is a normal C string, e.g. "led on".
 static void handle_command(const char *cmd)
 {
     if (strcmp(cmd, "help") == 0) {
-        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan, lcd on, lcd off, lcd blink, lcd init, lcd char <c>, lcd print <row 1-4> <text>, lcd clear, lcd symbols, ui splash, ui redraw, ui count on, ui count off, scd init, scd serial, scd test, scd start, scd stop, scd print on, scd print off\n");
+        printf("commands: help, led toggle, status, uart <text>, baud <number>, loop on, loop off, scan, wifi, connect, disconnect, drop, pm on, pm off, server <ip or name>, send <text>, lookup <name>, get <host/path>, ntp, time, temp, ap on, ap off, settings, settings reset, forget, health, hang, ota, i2c scan, lcd on, lcd off, lcd blink, lcd init, lcd char <c>, lcd print <row 1-4> <text>, lcd clear, lcd symbols, ui splash, ui redraw, ui count on, ui count off, scd init, scd serial, scd test, scd start, scd stop, scd print on, scd print off, scd settings, scd offset <C>, scd altitude <m>, scd save, scd reload\n");
     } else if(strcmp(cmd,"led toggle") == 0){
         led_set(!led_get());
         printf("LED Changed to %s position\n",led_get() ? "ON" : "OFF");
@@ -247,6 +290,18 @@ static void handle_command(const char *cmd)
         scd4x_print_readings(true);
     } else if (strcmp(cmd, "scd print off") == 0) {
         scd4x_print_readings(false);
+    } else if (strcmp(cmd, "scd settings") == 0) {
+        scd_settings_print();
+    } else if (strncmp(cmd, "scd offset ", 11) == 0) {
+        scd_offset_command(cmd + 11);   // cmd + 11 = the number after "scd offset "
+    } else if (strncmp(cmd, "scd altitude ", 13) == 0) {
+        scd_altitude_command(cmd + 13);
+    } else if (strcmp(cmd, "scd save") == 0) {
+        int err = scd4x_save_settings();
+        printf("scd save: %s\n", err == 0 ? "settings saved in the sensor" : i2c_bus_error_text(err));
+    } else if (strcmp(cmd, "scd reload") == 0) {
+        int err = scd4x_reload_settings();
+        printf("scd reload: %s\n", err == 0 ? "saved settings loaded" : i2c_bus_error_text(err));
     } else if (strcmp(cmd, "settings") == 0) {
         settings_print();
     } else if (strcmp(cmd, "settings reset") == 0) {

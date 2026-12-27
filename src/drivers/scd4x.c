@@ -14,13 +14,28 @@
 #define CMD_START_PERIODIC      0x21B1  // measure by itself, a new reading every 5 s
 #define CMD_GET_DATA_READY      0xE4B8  // answer: 1 word; lower 11 bits not 0 = new reading waiting
 #define CMD_READ_MEASUREMENT    0xEC05  // answer: 3 words (CO2, temperature, humidity)
+#define CMD_GET_ALTITUDE        0x2322  // answer: 1 word, metres above sea level
+#define CMD_SET_ALTITUDE        0x2427  // + 1 argument word (metres); kept in RAM only
+#define CMD_GET_ASC             0x2313  // answer: 1 word, 1 = automatic self-calibration on
+#define CMD_PERSIST_SETTINGS    0x3615  // copy the RAM settings into the sensor's EEPROM
+#define CMD_REINIT              0x3646  // load the settings back from the EEPROM
 
 #define STOP_WAIT_MS            500
 #define SERIAL_WAIT_MS          1
-#define OFFSET_WAIT_MS          1
+#define SET_WAIT_MS             1       // after any "get" or "set" of a setting
+#define PERSIST_WAIT_MS         800     // writing the EEPROM is slow
+#define REINIT_WAIT_MS          30
 #define READY_WAIT_MS           1
 #define MEASURE_WAIT_MS         1
 #define CHECK_PERIOD_MS         1000    // ask "new reading?" once a second (one arrives every 5 s)
+#define FAILS_BEFORE_RESTART    3       // failed checks in a row before the sensor is restarted
+#define NO_READING_MS           15000   // a reading older than this is no longer shown
+#define RETRY_MS                2000    // not answering: try again this often
+
+// Allowed setting ranges (datasheet). Outside them the sensor would accept the number but
+// the result makes no sense, so the driver refuses it.
+#define OFFSET_MAX_C            20.0f
+#define ALTITUDE_MAX_M          3000
 #define SLEEP_GAP_MS            60      // longer than the ~50 ms after which the sensor sleeps
 #define WAKE_TRIES              10      // measured: it answers from about the 4th try
 #define WAKE_SETTLE_MS          2     // measured: a command 1 ms after waking works, 0.5 ms doesn't
@@ -28,10 +43,11 @@
 // What the driver is doing right now. An "enum" gives names to a few numbers (0, 1, 2, 3),
 // so the code says STATE_MEASURING instead of a bare 3.
 typedef enum {
-    STATE_OFF,          // no sensor answered
+    STATE_OFF,          // not started yet (scd4x_init not called)
     STATE_STOPPING,     // stop sent: waiting 500 ms before the sensor accepts commands again
     STATE_IDLE,         // stopped: every command allowed (serial number, settings, tests)
     STATE_MEASURING,    // measuring by itself: only "data ready", "read" and "stop" allowed
+    STATE_LOST,         // not answering: poll() tries to start it again every 2 s
 } scd_state_t;
 
 static scd_state_t state = STATE_OFF;
@@ -40,7 +56,12 @@ static absolute_time_t next_time;       // when poll() has its next job to do
 static bool found = false;
 static bool have_reading = false;
 static scd4x_reading_t latest;          // the newest reading
+static absolute_time_t latest_time;     // when it arrived
 static bool print_readings = true;
+static int fail_count = 0;              // failed checks in a row
+static absolute_time_t reading_due;     // measuring: a new reading must have come by then
+static bool retrying = false;           // true while lost, so the "not answering" message
+                                        // is printed once, not every 2 s
 
 // This module's sensor falls asleep when the bus has been quiet for more than about 20-50 ms.
 // Asleep, it doesn't answer at all, and the first few transfers only wake it up. Measured:
@@ -112,8 +133,12 @@ static int read_words(uint16_t *words, int n)
     for (int i = 0; i < n; i++) {
         uint8_t *w = &buf[3 * i];       // w points at this word's 3 bytes
         if (crc8(w, 2) != w[2]) {
-            printf("[scd40] CRC error in word %d: got 0x%02x, expected 0x%02x\n",
-                   i, w[2], crc8(w, 2));
+            // While lost, a loose SDA wire floats and reads as 0x00 = a CRC error on every
+            // 2 s retry. "not answering" has been printed already: don't repeat it each time.
+            if (!retrying) {
+                printf("[scd40] CRC error in word %d: got 0x%02x, expected 0x%02x\n",
+                       i, w[2], crc8(w, 2));
+            }
             return PICO_ERROR_IO;
         }
         words[i] = (uint16_t)((w[0] << 8) | w[1]);  // glue the 2 bytes back together
@@ -150,14 +175,15 @@ int scd4x_read_serial(uint64_t *serial)
     return read_serial(serial);
 }
 
-// The raw temperature offset word, exactly as the sensor stores it (no unit conversion yet).
-static int get_offset_word(uint16_t *word)
+// Every "get" of a setting works the same way: the command, 1 ms, then one word back.
+// The word is raw, exactly as the sensor stores it (no unit conversion yet).
+static int get_word(uint16_t cmd, uint16_t *word)
 {
-    int err = send_command(CMD_GET_TEMP_OFFSET);
+    int err = send_command(cmd);
     if (err != 0) {
         return err;
     }
-    sleep_ms(OFFSET_WAIT_MS);
+    sleep_ms(SET_WAIT_MS);
     return read_words(word, 1);
 }
 
@@ -205,18 +231,18 @@ int scd4x_stress_test(int count)
     // original back. Writing the same value would prove nothing: an ignored write would
     // look exactly like a working one. (RAM only: nothing is saved in the sensor.)
     uint16_t before = 0, test_value = 0, after = 0;
-    int err = get_offset_word(&before);
+    int err = get_word(CMD_GET_TEMP_OFFSET, &before);
     if (err == 0) {
         test_value = before + 1;
         err = send_command_arg(CMD_SET_TEMP_OFFSET, test_value);
     }
     if (err == 0) {
-        sleep_ms(OFFSET_WAIT_MS);
-        err = get_offset_word(&after);
+        sleep_ms(SET_WAIT_MS);
+        err = get_word(CMD_GET_TEMP_OFFSET, &after);
     }
     if (err == 0) {
         err = send_command_arg(CMD_SET_TEMP_OFFSET, before);    // restore the original
-        sleep_ms(OFFSET_WAIT_MS);
+        sleep_ms(SET_WAIT_MS);
     }
     if (err != 0) {
         printf("[scd40] offset write test failed: %s\n", i2c_bus_error_text(err));
@@ -228,6 +254,87 @@ int scd4x_stress_test(int count)
     bool pass = (tally[0] == count) && err == 0 && after == test_value;
     printf("[scd40] stress test %s\n", pass ? "PASS" : "FAIL");
     return pass ? 0 : PICO_ERROR_GENERIC;
+}
+
+// ---------------------------------------------------------------------------------------
+// Settings. The sensor keeps two copies:
+//   RAM    = the settings it uses now. "set" commands change this copy only.
+//   EEPROM = the saved copy, loaded into RAM at power-up (and by "reinit").
+// So a "set" is lost at the next power cut unless scd4x_save_settings() copies it to the
+// EEPROM. The EEPROM wears out after about 2000 writes: save only when asked, never at boot.
+// All of these only work while stopped.
+// ---------------------------------------------------------------------------------------
+
+int scd4x_get_settings(scd4x_settings_t *s)
+{
+    if (state != STATE_IDLE) {
+        return PICO_ERROR_NOT_PERMITTED;
+    }
+    uint16_t offset, altitude, asc;
+    int err = get_word(CMD_GET_TEMP_OFFSET, &offset);
+    if (err == 0) {
+        err = get_word(CMD_GET_ALTITUDE, &altitude);
+    }
+    if (err == 0) {
+        err = get_word(CMD_GET_ASC, &asc);
+    }
+    if (err != 0) {
+        return err;
+    }
+    // The offset uses the same scale as the temperature: 175 degrees spread over 0..65535.
+    s->temp_offset_c = 175.0f * (float)offset / 65535.0f;
+    s->altitude_m = altitude;           // already in metres
+    s->asc_on = (asc == 1);
+    return 0;
+}
+
+int scd4x_set_temp_offset(float offset_c)
+{
+    if (state != STATE_IDLE) {
+        return PICO_ERROR_NOT_PERMITTED;
+    }
+    if (offset_c < 0.0f || offset_c > OFFSET_MAX_C) {
+        return PICO_ERROR_INVALID_ARG;
+    }
+    // The other way round: degrees -> word. "+ 0.5f" rounds to the nearest whole number,
+    // because the cast to uint16_t simply cuts off everything after the point.
+    uint16_t word = (uint16_t)(offset_c * 65535.0f / 175.0f + 0.5f);
+    int err = send_command_arg(CMD_SET_TEMP_OFFSET, word);
+    sleep_ms(SET_WAIT_MS);
+    return err;
+}
+
+int scd4x_set_altitude(unsigned metres)
+{
+    if (state != STATE_IDLE) {
+        return PICO_ERROR_NOT_PERMITTED;
+    }
+    if (metres > ALTITUDE_MAX_M) {
+        return PICO_ERROR_INVALID_ARG;
+    }
+    int err = send_command_arg(CMD_SET_ALTITUDE, (uint16_t)metres);
+    sleep_ms(SET_WAIT_MS);
+    return err;
+}
+
+int scd4x_save_settings(void)
+{
+    if (state != STATE_IDLE) {
+        return PICO_ERROR_NOT_PERMITTED;
+    }
+    int err = send_command(CMD_PERSIST_SETTINGS);
+    sleep_ms(PERSIST_WAIT_MS);          // 800 ms: blocks, but only when the user asks for it
+    return err;
+}
+
+int scd4x_reload_settings(void)
+{
+    if (state != STATE_IDLE) {
+        return PICO_ERROR_NOT_PERMITTED;
+    }
+    int err = send_command(CMD_REINIT);
+    sleep_ms(REINIT_WAIT_MS);
+    return err;
 }
 
 // Send "stop", then let poll() wait the 500 ms. start_after: measure again afterwards or not.
@@ -243,16 +350,43 @@ static int begin_stop(bool start_after)
     return 0;
 }
 
+// The sensor doesn't answer (a wire came loose, or it isn't there). Don't give up:
+// poll() tries again every 2 s. The message is printed once, not on every try.
+static void lose(int err)
+{
+    if (!retrying) {
+        printf("[scd40] not answering (%s): trying again every %d s\n",
+               i2c_bus_error_text(err), RETRY_MS / 1000);
+    }
+    retrying = true;
+    found = false;
+    fail_count = 0;
+    state = STATE_LOST;
+    next_time = make_timeout_time_ms(RETRY_MS);
+}
+
+// Something is wrong while measuring: start over the same way as at boot
+// (stop, 500 ms, serial number, start). If even "stop" isn't taken, it is lost.
+static void restart(const char *reason)
+{
+    printf("[scd40] %s: restarting the sensor\n", reason);
+    fail_count = 0;
+    int err = begin_stop(true);
+    if (err != 0) {
+        lose(err);
+    }
+}
+
 int scd4x_init(void)
 {
     found = false;
     have_reading = false;
+    retrying = false;
     // After a Pico-only restart the sensor may still be measuring (it keeps its power).
     // While it measures it ignores most commands, so stop it first. Harmless if it was idle.
     int err = begin_stop(true);
     if (err != 0) {
-        state = STATE_OFF;
-        printf("[scd40] no answer at 0x%02x: %s\n", SCD40_ADDR, i2c_bus_error_text(err));
+        lose(err);                      // poll() keeps trying: it may be plugged in later
         return err;
     }
     // It took both command bytes, so it is there. poll() reads the serial number in 500 ms.
@@ -267,10 +401,13 @@ static void finish_stop(void)
     uint64_t serial;
     int err = read_serial(&serial);
     if (err != 0) {
-        state = STATE_OFF;
-        found = false;
-        printf("[scd40] reading the serial number failed: %s\n", i2c_bus_error_text(err));
+        lose(err);
         return;
+    }
+    found = true;
+    if (retrying) {
+        printf("[scd40] answering again\n");
+        retrying = false;
     }
     // %012llx: 64-bit ("ll") hex, at least 12 digits, padded with 0. The cast makes sure
     // the value really is an "unsigned long long", the type %llx expects.
@@ -300,7 +437,8 @@ static void convert(const uint16_t w[3], scd4x_reading_t *r)
 
 // Once a second while measuring: "new reading?" If yes, read and convert it.
 // Each step only blocks a few ms (wake + command + 1 ms + read).
-static void check_reading(void)
+// Returns 0 = OK (with or without a new reading), negative = the sensor didn't answer properly.
+static int check_reading(void)
 {
     uint16_t ready;
     int err = send_command(CMD_GET_DATA_READY);
@@ -310,12 +448,12 @@ static void check_reading(void)
     }
     if (err != 0) {
         printf("[scd40] data ready check failed: %s\n", i2c_bus_error_text(err));
-        return;
+        return err;
     }
     // Only the lower 11 bits mean "data ready"; the top 5 bits are something else.
     // 0x07FF = binary 0000 0111 1111 1111: "& 0x07FF" keeps just those 11 bits.
     if ((ready & 0x07FF) == 0) {
-        return;                         // nothing new yet: try again in a second
+        return 0;                       // nothing new yet: try again in a second
     }
 
     uint16_t w[3];
@@ -326,14 +464,39 @@ static void check_reading(void)
     }
     if (err != 0) {
         printf("[scd40] reading the measurement failed: %s\n", i2c_bus_error_text(err));
-        return;
+        return err;
     }
     convert(w, &latest);
     have_reading = true;
+    latest_time = get_absolute_time();
+    reading_due = make_timeout_time_ms(NO_READING_MS);
     if (print_readings) {
         // %.1f: a float with 1 digit after the point. %% prints a single "%".
         printf("CO2=%u ppm T=%.1f C RH=%.1f %%\n",
                latest.co2_ppm, latest.temp_c, latest.rh_pct);
+    }
+    return 0;
+}
+
+// One check while measuring, plus the two ways of noticing that something is wrong:
+//   - the sensor answers wrongly (NACK, CRC error...) 3 times in a row, or
+//   - it answers, but no new reading has come for 15 s (normal: one every 5 s).
+// One bad check is not enough: a single disturbed transfer happens, and the next one
+// a second later is usually fine.
+static void measuring_step(void)
+{
+    next_time = make_timeout_time_ms(CHECK_PERIOD_MS);
+    if (check_reading() != 0) {
+        fail_count++;
+        if (fail_count >= FAILS_BEFORE_RESTART) {
+            restart("3 failed checks in a row");
+            return;
+        }
+    } else {
+        fail_count = 0;
+    }
+    if (time_reached(reading_due)) {
+        restart("no new reading for 15 s");
     }
 }
 
@@ -350,8 +513,15 @@ void scd4x_poll(void)
         finish_stop();
         break;
     case STATE_MEASURING:
-        next_time = make_timeout_time_ms(CHECK_PERIOD_MS);
-        check_reading();
+        measuring_step();
+        break;
+    case STATE_LOST:
+        // Try "stop" again. If it is taken, begin_stop() moves on to STATE_STOPPING and
+        // the usual path follows (serial number, then start). If not, try again in 2 s.
+        next_time = make_timeout_time_ms(RETRY_MS);
+        if (begin_stop(true) != 0) {
+            found = false;
+        }
         break;
     case STATE_OFF:
     case STATE_IDLE:
@@ -372,7 +542,9 @@ int scd4x_start(void)
         return err;
     }
     state = STATE_MEASURING;
+    fail_count = 0;
     next_time = make_timeout_time_ms(CHECK_PERIOD_MS);
+    reading_due = make_timeout_time_ms(NO_READING_MS);  // the first one comes after about 5 s
     printf("[scd40] measuring: a new reading every 5 s (the first after about 5 s)\n");
     return 0;
 }
@@ -393,6 +565,12 @@ int scd4x_stop(void)
 bool scd4x_latest(scd4x_reading_t *reading)
 {
     if (!have_reading) {
+        return false;
+    }
+    // Too old to trust: the room may have changed since. Better "--" than a wrong number.
+    // absolute_time_diff_us(from, to) = to - from, in microseconds (int64_t).
+    int64_t age_us = absolute_time_diff_us(latest_time, get_absolute_time());
+    if (age_us > (int64_t)NO_READING_MS * 1000) {
         return false;
     }
     *reading = latest;                  // copies the whole struct (all 3 fields)

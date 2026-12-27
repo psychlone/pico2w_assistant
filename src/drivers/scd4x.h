@@ -18,12 +18,21 @@ typedef struct {
     float    rh_pct;        // relative humidity in %
 } scd4x_reading_t;
 
+// The sensor's settings, in real units.
+typedef struct {
+    float    temp_offset_c; // subtracted from the measured temperature (the sensor warms itself)
+    unsigned altitude_m;    // height above sea level: thinner air reads as less CO2
+    bool     asc_on;        // automatic self-calibration (assumes fresh air now and then)
+} scd4x_settings_t;
+
 // Send "stop" (in case it is still measuring from before a restart) and return straight away.
 // 500 ms later scd4x_poll() reads the serial number and starts measuring.
-// Returns 0 = the sensor answered, negative = error.
+// Returns 0 = the sensor answered, negative = error (scd4x_poll() then keeps trying).
 int  scd4x_init(void);
 
 // Call on every pass of the main loop. Returns quickly when there is nothing to do.
+// Also recovers by itself: after 3 failed checks in a row, or 15 s without a new reading,
+// the sensor is stopped and started again; if it doesn't answer, it is tried every 2 s.
 void scd4x_poll(void);
 
 // Start / stop measuring. Settings, the serial number and the stress test only work while
@@ -31,8 +40,22 @@ void scd4x_poll(void);
 int  scd4x_start(void);
 int  scd4x_stop(void);
 
-// Copy the newest reading into *reading. Returns false if there is none yet.
+// Copy the newest reading into *reading. Returns false if there is none yet, or if it is
+// more than 15 s old (the sensor stopped delivering).
 bool scd4x_latest(scd4x_reading_t *reading);
+
+// Settings: only while stopped (PICO_ERROR_NOT_PERMITTED otherwise). 0 = OK, negative = error.
+// "set" changes the sensor's RAM only: lost at power-off unless saved.
+int  scd4x_get_settings(scd4x_settings_t *settings);
+int  scd4x_set_temp_offset(float offset_c);     // 0 .. 20 degrees C (default 4)
+int  scd4x_set_altitude(unsigned metres);       // 0 .. 3000 m (default 0)
+
+// Copy the current settings into the sensor's EEPROM (blocks 800 ms). The EEPROM wears out
+// after about 2000 writes: call this only on request, never automatically.
+int  scd4x_save_settings(void);
+
+// Load the saved settings from the EEPROM, as at power-up (throws away unsaved changes).
+int  scd4x_reload_settings(void);
 
 // Print each new reading on the serial console (on at boot).
 void scd4x_print_readings(bool on);
