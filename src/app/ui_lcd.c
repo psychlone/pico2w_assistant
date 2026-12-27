@@ -11,6 +11,12 @@
 
 #define UI_VERSION          "v0.1"
 #define COUNTER_PERIOD_MS   100         // test counter: 10 updates a second
+#define SPLASH_MS           3000        // how long the start-up screen stays
+#define READINGS_PERIOD_MS  250         // redraw the readings 4 times a second (RAM only)
+
+// The splash comes first and changes to the readings by itself. One timer serves both:
+// during the splash it holds "when the splash ends", afterwards "when to redraw next".
+static absolute_time_t screen_next;
 
 // Two copies of the screen, 4 rows x 20 characters each:
 //   wanted = what the program wants on the screen (written by ui_printf, fast, RAM only)
@@ -116,6 +122,35 @@ void ui_splash(void)
     ui_printf(3, "AHT21  0x%02X %s", AHT21_ADDR,  aht21  ? "found" : "missing");
     printf("[ui] IAQ Monitor %s: SCD40 %s, ENS160 %s, AHT21 %s\n", UI_VERSION,
            scd40 ? "found" : "missing", ens160 ? "found" : "missing", aht21 ? "found" : "missing");
+
+    screen_next = make_timeout_time_ms(SPLASH_MS);  // ui_poll() changes to the readings then
+}
+
+// The readings screen:
+//   row 0  "CO2   812 ppm"        (the 2 is the small low "2" made in lcd2004.c)
+//   row 3  " 21.4°C   48%RH"
+// Rows 1 and 2 stay free for the ENS160 values. "--" until the first reading arrives.
+static void show_readings(void)
+{
+    scd4x_reading_t r;
+    // Two string literals side by side, like "CO" LCD_SUB2, are glued into one by the
+    // compiler: "CO" "\x08" becomes "CO\x08". Kept as separate pieces, "\xDF" "C" can't be
+    // misread as the single hex number \xDFC.
+    if (scd4x_latest(&r)) {
+        ui_printf(0, "CO" LCD_SUB2 " %5u ppm", r.co2_ppm);
+        if (!counting) {                // the test counter uses row 3 too
+            // %5.1f: at least 5 characters wide, 1 digit after the point (" 21.4").
+            // %3.0f: no digits after the point, so 48.4 is shown as " 48" (rounded).
+            ui_printf(3, "%5.1f" LCD_DEGREE "C  %3.0f%%RH", r.temp_c, r.rh_pct);
+        }
+    } else {
+        ui_printf(0, "CO" LCD_SUB2 "    -- ppm");
+        if (!counting) {
+            ui_printf(3, "  --.-" LCD_DEGREE "C   --%%RH");
+        }
+    }
+    ui_printf(1, "%s", "");             // empty rows: clears what the splash left there
+    ui_printf(2, "%s", "");
 }
 
 void ui_counter(bool on)
@@ -141,6 +176,13 @@ void ui_counter(bool on)
 
 void ui_poll(void)
 {
+    // Splash over, or time to redraw the readings? Both just fill the shadow screen;
+    // ui_commit() below sends whatever really changed (usually nothing, or a digit or two).
+    if (time_reached(screen_next)) {
+        show_readings();
+        screen_next = make_timeout_time_ms(READINGS_PERIOD_MS);
+    }
+
     if (counting && time_reached(count_next)) {
         count++;
         ui_printf(3, "count %lu", count);

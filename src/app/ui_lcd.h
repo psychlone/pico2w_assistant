@@ -26,6 +26,8 @@ int  ui_commit(void);
 void ui_redraw(void);
 
 // Start-up screen: name, version, and which sensors answered on the I2C bus.
+// After 3 s ui_poll() changes to the readings screen (CO2 on row 0, temperature and
+// humidity on row 3, "--" until the first reading).
 void ui_splash(void);
 
 // Test: a counter on row 3, counted up 10 times a second, until switched off.
