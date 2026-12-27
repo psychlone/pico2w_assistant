@@ -15,12 +15,14 @@
 #define LCD_I2C_HZ          100000      // 100 kHz "standard mode"
 #define LCD_ADDR            0x27        // PCF8574 backpack; some use 0x3F (check with "i2c scan")
 
-// --- Sensor bus: I2C0 on GP4/GP5, 3.3 V ---
+// --- Sensor bus: GP12/GP13, 3.3 V, software I2C (soft_i2c.c) ---
 // Several devices share one bus: each answers only to its own address.
+// Done by the CPU, so any two pins would do. i2c0 here only names the bus's slot in
+// i2c_bus.c; the I2C0 controller itself stays off.
 #define SENSOR_I2C          i2c0
-#define SENSOR_SDA_PIN      4           // Pico physical pin 6
-#define SENSOR_SCL_PIN      5           // Pico physical pin 7
-#define SENSOR_I2C_HZ       100000
+#define SENSOR_SDA_PIN      12          // Pico physical pin 16
+#define SENSOR_SCL_PIN      13          // Pico physical pin 17
+#define SENSOR_I2C_HZ       50000       // measured: this SCD40 module drops command bytes at 100 kHz
 #define SCD40_ADDR          0x62        // CO2 + temperature + humidity
 #define ENS160_ADDR         0x53        // air quality index, TVOC, eCO2 (0x52 if ADD is tied to GND)
 #define AHT21_ADDR          0x38        // temperature + humidity

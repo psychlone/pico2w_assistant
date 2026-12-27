@@ -5,6 +5,7 @@
 
 #include "ui_lcd.h"
 #include "lcd2004.h"
+#include "scd4x.h"
 #include "i2c_bus.h"
 #include "board_pins.h"
 
@@ -103,7 +104,8 @@ void ui_splash(void)
 {
     // Which sensors answer on their bus? A probe is a 1-byte read: only a device at that
     // address replies (ACK). The LCD itself is not listed: if you can read this, it works.
-    bool scd40  = i2c_bus_probe(SENSOR_I2C, SCD40_ADDR);
+    // The SCD40 must be woken before it answers (see scd4x.c): ask its driver instead.
+    bool scd40  = scd4x_found();
     bool ens160 = i2c_bus_probe(SENSOR_I2C, ENS160_ADDR);
     bool aht21  = i2c_bus_probe(SENSOR_I2C, AHT21_ADDR);
 

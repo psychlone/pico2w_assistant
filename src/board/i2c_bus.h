@@ -15,6 +15,10 @@
 // Set up one I2C controller on two pins. Returns the real bus speed in Hz.
 unsigned i2c_bus_init(i2c_inst_t *i2c, unsigned sda_pin, unsigned scl_pin, unsigned baud_hz);
 
+// The same bus, but done in software on plain GPIO pins (see soft_i2c.h). Every function
+// below then uses software I2C for this bus; the controller named by i2c stays off.
+unsigned i2c_bus_init_soft(i2c_inst_t *i2c, unsigned sda_pin, unsigned scl_pin, unsigned baud_hz);
+
 // Ask every address 0x08..0x77 "are you there?" and print who answered. Returns how many.
 int i2c_bus_scan(i2c_inst_t *i2c);
 

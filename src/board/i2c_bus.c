@@ -3,6 +3,7 @@
 #include "hardware/gpio.h"
 
 #include "i2c_bus.h"
+#include "soft_i2c.h"
 #include "board_pins.h"
 
 // One byte at 100 kHz takes 9 clock pulses = 90 us. Allow 1 ms plus 0.5 ms per byte:
@@ -11,11 +12,13 @@
 
 #define REG_WRITE_MAX       32          // longest register write we support (bytes after the register)
 
-// Each controller's pins and speed, kept so the bus can be reset after a timeout.
+// Each bus's pins and speed, kept so the bus can be reset after a timeout.
 typedef struct {
     unsigned sda_pin;
     unsigned scl_pin;
     unsigned baud_hz;                   // 0 = not set up yet
+    bool soft;                          // true = software I2C (sw below), not the controller
+    soft_i2c_t sw;
 } bus_info_t;
 
 static bus_info_t buses[2];             // [0] = i2c0, [1] = i2c1
@@ -39,9 +42,25 @@ unsigned i2c_bus_init(i2c_inst_t *i2c, unsigned sda_pin, unsigned scl_pin, unsig
     b->sda_pin = sda_pin;
     b->scl_pin = scl_pin;
     b->baud_hz = baud_hz;
+    b->soft = false;
     printf("[i2c] i2c%u on GP%u (SDA) / GP%u (SCL) at %u kHz\n",
            i2c_get_index(i2c), sda_pin, scl_pin, real_hz / 1000);
     return real_hz;
+}
+
+unsigned i2c_bus_init_soft(i2c_inst_t *i2c, unsigned sda_pin, unsigned scl_pin, unsigned baud_hz)
+{
+    // The controller named by i2c is NOT switched on: the name only picks this bus's slot,
+    // so the drivers keep calling i2c_bus_write(SENSOR_I2C, ...) as before.
+    bus_info_t *b = info(i2c);
+    soft_i2c_init(&b->sw, sda_pin, scl_pin, baud_hz);
+    b->sda_pin = sda_pin;
+    b->scl_pin = scl_pin;
+    b->baud_hz = baud_hz;
+    b->soft = true;
+    printf("[i2c] i2c%u on GP%u (SDA) / GP%u (SCL), software, about %u kHz\n",
+           i2c_get_index(i2c), sda_pin, scl_pin, baud_hz / 1000);
+    return baud_hz;
 }
 
 // After a timeout the controller can be stuck half-way through a transfer: start it again.
@@ -63,22 +82,53 @@ static int result(i2c_inst_t *i2c, int rc, size_t len)
     return rc < 0 ? rc : PICO_ERROR_GENERIC;    // fewer bytes than asked: treat as "no answer"
 }
 
-int i2c_bus_write(i2c_inst_t *i2c, uint8_t addr, const uint8_t *data, size_t len)
+// Every transfer comes through these two: software bus or controller.
+static int bus_write(i2c_inst_t *i2c, uint8_t addr, const uint8_t *data, size_t len, bool nostop)
 {
-    int rc = i2c_write_timeout_us(i2c, addr, data, len, false, TIMEOUT_US(len));
+    bus_info_t *b = info(i2c);
+    if (b->soft) {
+        return soft_i2c_write(&b->sw, addr, data, len, nostop);
+    }
+    int rc = i2c_write_timeout_us(i2c, addr, data, len, nostop, TIMEOUT_US(len));
     return result(i2c, rc, len);
 }
 
-int i2c_bus_read(i2c_inst_t *i2c, uint8_t addr, uint8_t *data, size_t len)
+static int bus_read(i2c_inst_t *i2c, uint8_t addr, uint8_t *data, size_t len)
 {
+    bus_info_t *b = info(i2c);
+    if (b->soft) {
+        return soft_i2c_read(&b->sw, addr, data, len, false);
+    }
     int rc = i2c_read_timeout_us(i2c, addr, data, len, false, TIMEOUT_US(len));
     return result(i2c, rc, len);
 }
 
+int i2c_bus_write(i2c_inst_t *i2c, uint8_t addr, const uint8_t *data, size_t len)
+{
+    return bus_write(i2c, addr, data, len, false);
+}
+
+int i2c_bus_read(i2c_inst_t *i2c, uint8_t addr, uint8_t *data, size_t len)
+{
+    return bus_read(i2c, addr, data, len);
+}
+
+// "Are you there?" Returns 0 = a device answered (ACK), negative = no.
+// Software bus: just the address, as a write with no data. Not every device answers a read
+// without being asked something first (the SCD40 doesn't), but all of them ACK their address.
+// The controller can't send an address alone, so there we read 1 byte instead.
+static int probe_addr(i2c_inst_t *i2c, uint8_t addr)
+{
+    if (info(i2c)->soft) {
+        return bus_write(i2c, addr, NULL, 0, false);
+    }
+    uint8_t dummy;                      // the byte itself doesn't matter, only the ACK
+    return bus_read(i2c, addr, &dummy, 1);
+}
+
 bool i2c_bus_probe(i2c_inst_t *i2c, uint8_t addr)
 {
-    uint8_t dummy;                      // the byte itself doesn't matter, only the ACK
-    return i2c_bus_read(i2c, addr, &dummy, 1) == 0;
+    return probe_addr(i2c, addr) == 0;
 }
 
 int i2c_bus_write_reg(i2c_inst_t *i2c, uint8_t addr, uint8_t reg, const uint8_t *data, size_t len)
@@ -98,12 +148,11 @@ int i2c_bus_read_reg(i2c_inst_t *i2c, uint8_t addr, uint8_t reg, uint8_t *data, 
 {
     // nostop = true: no STOP after the register number, so the read follows with a
     // "repeated START" and no other bus user can get in between.
-    int rc = i2c_write_timeout_us(i2c, addr, &reg, 1, true, TIMEOUT_US(1));
-    int err = result(i2c, rc, 1);
+    int err = bus_write(i2c, addr, &reg, 1, true);
     if (err != 0) {
         return err;
     }
-    return i2c_bus_read(i2c, addr, data, len);
+    return bus_read(i2c, addr, data, len);
 }
 
 const char *i2c_bus_error_text(int err)
@@ -113,6 +162,7 @@ const char *i2c_bus_error_text(int err)
     case PICO_ERROR_GENERIC:    return "no answer (not connected, or wrong address)";
     case PICO_ERROR_TIMEOUT:    return "timeout (bus stuck)";
     case PICO_ERROR_INVALID_ARG:return "bad argument";
+    case PICO_ERROR_IO:         return "data damaged (CRC mismatch)";
     default:                    return "error";
     }
 }
@@ -161,8 +211,7 @@ int i2c_bus_scan(i2c_inst_t *i2c)
     int timeouts = 0;
     uint64_t t0 = time_us_64();
     for (unsigned addr = 0x08; addr <= 0x77; addr++) {
-        uint8_t dummy;
-        int err = i2c_bus_read(i2c, (uint8_t)addr, &dummy, 1);
+        int err = probe_addr(i2c, (uint8_t)addr);
         if (err == 0) {                                             // ACK = someone is there
             printf("\n  0x%02x  %s", addr, device_name(i2c, (uint8_t)addr));
             found++;
